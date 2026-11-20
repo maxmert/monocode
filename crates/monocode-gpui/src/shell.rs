@@ -746,6 +746,10 @@ pub(crate) struct Shell {
     title_tab_selection: (Option<TitleTab>, Option<TitleTab>, std::time::Instant),
     session_hover: Option<i64>,
     session_preview: Option<SessionPreview>,
+    /// The hover-card detail copied last: its session and field, until the
+    /// confirmation fades.
+    preview_copied: Option<(i64, &'static str)>,
+    preview_copied_reset: Option<gpui::Task<()>>,
     preview_close: Option<gpui::Task<()>>,
     preview_open: Option<gpui::Task<()>>,
     sidebar_last_scroll: Option<std::time::Instant>,
@@ -1126,6 +1130,8 @@ impl Shell {
             title_tab_selection: (None, None, std::time::Instant::now()),
             session_hover: None,
             session_preview: None,
+            preview_copied: None,
+            preview_copied_reset: None,
             preview_close: None,
             preview_open: None,
             sidebar_last_scroll: None,
@@ -7018,11 +7024,15 @@ impl Shell {
                                             self.session_metadata(preview.id, cx).summary,
                                             preview.data.as_ref(),
                                             self.unseen_finished.contains(&preview.id),
+                                            self.saved_branch(preview.id),
+                                            &self.preview_copy(preview.id, cx),
                                         )
                                     },
                                     |view| {
-                                        view.read(cx)
-                                            .preview(self.unseen_finished.contains(&preview.id))
+                                        view.read(cx).preview(
+                                            self.unseen_finished.contains(&preview.id),
+                                            &self.preview_copy(preview.id, cx),
+                                        )
                                     },
                                 )),
                         ),

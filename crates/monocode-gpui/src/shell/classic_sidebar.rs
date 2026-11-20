@@ -952,9 +952,16 @@ impl Shell {
                                     self.session_metadata(id, cx).summary,
                                     preview.data.as_ref(),
                                     self.unseen_finished.contains(&id),
+                                    self.saved_branch(id),
+                                    &self.preview_copy(id, cx),
                                 )
                             },
-                            |view| view.read(cx).preview(self.unseen_finished.contains(&id)),
+                            |view| {
+                                view.read(cx).preview(
+                                    self.unseen_finished.contains(&id),
+                                    &self.preview_copy(id, cx),
+                                )
+                            },
                         )),
                 )
                 .into_any_element(),

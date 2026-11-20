@@ -361,7 +361,7 @@ impl Conversation {
         self.loaded
             .then(|| (self.model_label(), self.branch.clone()))
     }
-    pub(crate) fn preview(&self, done: bool) -> AnyElement {
+    pub(crate) fn preview(&self, done: bool, copy: &crate::hover_detail::Copy) -> AnyElement {
         let kind = Kind::from_id(&self.summary.provider);
         let model = self.resolved_model.as_deref().or(self.model.as_deref());
         let name = self
@@ -375,38 +375,8 @@ impl Conversation {
             .worktree_cwd
             .as_deref()
             .unwrap_or(&self.summary.cwd);
-        let directory = std::env::var_os("HOME")
-            .and_then(|home| {
-                Path::new(cwd).strip_prefix(home).ok().map(|path| {
-                    if path.as_os_str().is_empty() {
-                        "~".to_owned()
-                    } else {
-                        format!("~/{}", path.display())
-                    }
-                })
-            })
-            .unwrap_or_else(|| cwd.to_owned());
         let linked =
             self.settings.worktree_cwd.is_some() || self.git.as_ref().is_some_and(|git| git.linked);
-        let detail = |label: &'static str, value: String| {
-            div()
-                .flex()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(72.))
-                        .flex_shrink_0()
-                        .text_color(content(0.45))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(content(0.8))
-                        .child(value),
-                )
-        };
         div()
             .px_3()
             .py_2p5()
@@ -477,13 +447,22 @@ impl Conversation {
                     .line_height(px(16.))
                     .flex()
                     .flex_col()
-                    .gap_1p5()
+                    .gap_0p5()
                     .when_some(self.branch.clone(), |d, branch| {
-                        d.child(detail("Branch", branch))
+                        d.child(crate::hover_detail::row(
+                            "branch",
+                            "Branch",
+                            branch.clone(),
+                            branch,
+                            copy,
+                        ))
                     })
-                    .child(detail(
+                    .child(crate::hover_detail::row(
+                        "path",
                         if linked { "Worktree" } else { "Directory" },
-                        directory,
+                        crate::hover_detail::short_path(cwd),
+                        cwd.to_owned(),
+                        copy,
                     )),
             )
             .into_any_element()

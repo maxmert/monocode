@@ -5,12 +5,13 @@ use monocode_core::{
     provider::Kind,
     store::{Session, SessionPreviewData},
 };
-use std::path::Path;
 
 pub(super) fn render(
     summary: &Session,
     data: Option<&SessionPreviewData>,
     done: bool,
+    branch: Option<String>,
+    copy: &crate::hover_detail::Copy,
 ) -> AnyElement {
     let model = data
         .and_then(|data| data.model.as_deref())
@@ -18,17 +19,6 @@ pub(super) fn render(
     let name = cached_model_name(Kind::from_id(&summary.provider), model.as_deref());
     let worktree = data.and_then(|data| data.worktree_cwd.as_deref());
     let cwd = worktree.unwrap_or(&summary.cwd);
-    let directory = std::env::var_os("HOME")
-        .and_then(|home| {
-            Path::new(cwd).strip_prefix(home).ok().map(|path| {
-                if path.as_os_str().is_empty() {
-                    "~".to_owned()
-                } else {
-                    format!("~/{}", path.display())
-                }
-            })
-        })
-        .unwrap_or_else(|| cwd.to_owned());
     div()
         .px_3()
         .py_2p5()
@@ -91,25 +81,136 @@ pub(super) fn render(
                 .text_size(px(11.))
                 .line_height(px(16.))
                 .flex()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(72.))
-                        .flex_shrink_0()
-                        .text_color(content(0.45))
-                        .child(if worktree.is_some() {
-                            "Worktree"
-                        } else {
-                            "Directory"
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(content(0.8))
-                        .child(directory),
-                ),
+                .flex_col()
+                .gap_0p5()
+                .when_some(branch, |d, branch| {
+                    d.child(crate::hover_detail::row(
+                        "branch",
+                        "Branch",
+                        branch.clone(),
+                        branch,
+                        copy,
+                    ))
+                })
+                .child(crate::hover_detail::row(
+                    "path",
+                    if worktree.is_some() {
+                        "Worktree"
+                    } else {
+                        "Directory"
+                    },
+                    crate::hover_detail::short_path(cwd),
+                    cwd.to_owned(),
+                    copy,
+                )),
         )
         .into_any_element()
+}
+
+/// How long a hover card shows "Copied" after a click.
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1_600);
+
+impl super::Shell {
+    /// The branch saved for a conversation whose view is not open.
+    pub(super) fn saved_branch(&self, id: i64) -> Option<String> {
+        self.session_details
+            .get(&id)
+            .and_then(|details| details.branch.clone())
+            .filter(|branch| !branch.trim().is_empty())
+    }
+
+    /// A hover card's copy action: the confirmation belongs to the card's
+    /// session and fades after a moment.
+    pub(super) fn preview_copy(
+        &self,
+        id: i64,
+        cx: &gpui::Context<Self>,
+    ) -> crate::hover_detail::Copy {
+        let shell = cx.weak_entity();
+        crate::hover_detail::Copy {
+            copied: self
+                .preview_copied
+                .filter(|(session, _)| *session == id)
+                .map(|(_, field)| field),
+            copied_field: std::rc::Rc::new(move |field, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.preview_copied(id, field, cx));
+            }),
+        }
+    }
+
+    fn preview_copied(&mut self, id: i64, field: &'static str, cx: &mut gpui::Context<Self>) {
+        self.preview_copied = Some((id, field));
+        self.preview_copied_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.preview_copied == Some((id, field)) {
+                    this.preview_copied = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, px};
+
+    #[gpui::test]
+    fn a_click_on_a_hover_card_detail_copies_the_full_value(cx: &mut TestAppContext) {
+        let (window, _, id) = crate::shell::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |session, _| {
+                    session.summary.cwd = shell.workspace.project.clone();
+                    session.summary.has_messages = true;
+                });
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let row = visual
+            .debug_bounds(Box::leak(format!("sidebar-session-{id}").into_boxed_str()))
+            .unwrap();
+        visual.simulate_mouse_move(
+            row.origin + gpui::point(px(20.), px(16.)),
+            None,
+            Modifiers::default(),
+        );
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(130));
+        visual.run_until_parked();
+        let detail = visual
+            .debug_bounds("hover-detail-path")
+            .expect("the card shows its folder");
+        visual.simulate_mouse_move(detail.center(), None, Modifiers::default());
+        visual.simulate_click(detail.center(), Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(
+            visual
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("/work/monocode"),
+            "the full path, not ~/…"
+        );
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.session_preview.is_some(), "the card stays open");
+                assert_eq!(shell.preview_copied, Some((id, "path")));
+            })
+            .unwrap();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(1_700));
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.preview_copied.is_none())
+            })
+            .unwrap();
+    }
 }
