@@ -18,6 +18,7 @@ mod panel_stack;
 mod panels;
 mod scheduler;
 mod search;
+pub(crate) mod sprite;
 #[cfg(all(target_os = "macos", not(test)))]
 mod status;
 #[cfg(test)]

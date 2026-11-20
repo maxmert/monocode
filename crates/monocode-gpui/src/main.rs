@@ -13,7 +13,6 @@ mod automations;
 mod changes;
 mod composer_completion;
 mod composer_motion;
-mod composer_runner;
 mod context_meter;
 mod conversation;
 #[cfg(debug_assertions)]
@@ -45,6 +44,8 @@ mod ink_field;
 mod input;
 mod markdown;
 mod markdown_model;
+mod mascot3d;
+mod mascot_stage;
 #[cfg(target_os = "macos")]
 mod memory_log;
 #[cfg(all(test, target_os = "macos"))]
@@ -59,6 +60,7 @@ mod pane_motion;
 mod particle_text;
 mod phase_tile;
 mod pickers;
+mod pixel3d;
 mod popover;
 mod project_background;
 mod project_search;

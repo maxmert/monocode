@@ -20,6 +20,8 @@ pub(crate) use remote_control::RemoteMark;
 pub(crate) mod remote_plans;
 mod response_menu;
 #[cfg(test)]
+mod stage_tests;
+#[cfg(test)]
 mod submission_tests;
 mod title;
 mod worktree_naming;
@@ -154,6 +156,8 @@ pub(crate) struct Conversation {
     pub(crate) review: Entity<crate::session_review::SessionReview>,
     _review_events: Subscription,
     _review_observation: Subscription,
+    /// Moves the composer's mascot on as the transcript's turn changes.
+    _stage_observation: Subscription,
     pub(crate) input: Entity<input::Input>,
     completion: Entity<crate::composer_completion::Completion>,
     _completion_event: Subscription,
@@ -251,7 +255,8 @@ pub(crate) struct Conversation {
     beside_pane: bool,
     arcade: Option<Entity<crate::arcade::Arcade>>,
     ink: Option<Entity<crate::ink_field::InkField>>,
-    runner: Option<Entity<crate::composer_runner::Runner>>,
+    /// The mascot on the composer's top edge, made when a turn first runs.
+    stage: Option<Entity<crate::mascot_stage::MascotStage>>,
     cancel: Arc<AtomicBool>,
     title_cancel: Option<Arc<AtomicBool>>,
     worktree_name_cancel: Option<Arc<AtomicBool>>,
@@ -559,6 +564,7 @@ impl Conversation {
             view.file_link_base = Some(summary.cwd.clone());
             view
         });
+        let stage_observation = cx.observe(&transcript, |this, _, cx| this.sync_stage(cx));
         let account = crate::accounts::get(cx)
             .map(|center| {
                 center
@@ -597,6 +603,7 @@ impl Conversation {
             review,
             _review_events: review_events,
             _review_observation: review_observation,
+            _stage_observation: stage_observation,
             input,
             completion,
             _completion_event: completion_event,
@@ -684,7 +691,7 @@ impl Conversation {
             beside_pane: false,
             arcade: None,
             ink: None,
-            runner: None,
+            stage: None,
             cancel: Arc::new(AtomicBool::new(false)),
             title_cancel: None,
             worktree_name_cancel: None,
@@ -1452,6 +1459,7 @@ impl Conversation {
                                     if let Some((card, _)) = this.questions.pop_front() {
                                         this.question_overlay.release(card, cx);
                                     }
+                                    this.sync_stage(cx);
                                     this.status = if !this.approvals.is_empty() {
                                         "Waiting for approval"
                                     } else if !this.questions.is_empty() {
@@ -1487,6 +1495,9 @@ impl Conversation {
                         } else if !finished && !this.questions.is_empty() {
                             this.status = "Waiting for your answer".into();
                         }
+                        // The composer's mascot waits with the user while an
+                        // approval or a question is open.
+                        this.sync_stage(cx);
                         if finished {
                             if this.is_remote() {
                                 this.settings.remote_action = None;
@@ -2809,31 +2820,57 @@ impl Conversation {
         cx.emit(SessionChanged);
         cx.notify();
     }
-    // Composer.tsx in the inset layout: a frosted, rounded box holding the
-    // field and its toolbar, with the workspace bar sitting under it.
-    fn composer_runner(
+    /// The mascot and what it acts: the running turn's work, or the end of
+    /// the last turn.
+    fn stage_cue(&self, cx: &gpui::App) -> ((&'static str, u32), crate::mascot_stage::Cue) {
+        use crate::mascot_stage::Cue;
+        use crate::mascot3d::acts::State;
+        let transcript = self.transcript.read(cx);
+        let look = project_mascot(&self.project_appearance, &self.summary.cwd);
+        let cue = if self.busy {
+            Cue::Live(if self.needs_approval() {
+                State::Waiting
+            } else {
+                transcript.live_state().unwrap_or(State::Thinking)
+            })
+        } else {
+            Cue::Ended {
+                failed: transcript.last_turn_failed(),
+            }
+        };
+        (look, cue)
+    }
+    /// Tells the composer's mascot what the conversation does now. The
+    /// first turn that runs makes the mascot. A Mono signs its turns with
+    /// its own mascot, so it gets none.
+    pub(crate) fn sync_stage(&mut self, cx: &mut Context<Self>) {
+        if self.stage.is_none() && self.busy && self.settings.mono.is_none() {
+            let (look, _) = self.stage_cue(cx);
+            self.stage = Some(cx.new(|_| crate::mascot_stage::MascotStage::new(look)));
+        }
+        if let Some(stage) = self.stage.clone() {
+            let (look, cue) = self.stage_cue(cx);
+            stage.update(cx, |stage, cx| stage.set(look, cue, cx));
+        }
+    }
+    /// The mascot on the composer's top edge, unless Settings turns it off.
+    /// Every turn that starts or ends renders the composer, so the mascot
+    /// learns of it here.
+    fn mascot_stage(
         &mut self,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<crate::composer_runner::Runner>> {
-        // A Mono already signs its turns with its own mascot.
-        if self.settings.mono.is_some()
-            || cx
-                .try_global::<crate::settings::Preferences>()
-                .is_some_and(|p| !p.composer_mascot)
+    ) -> Option<Entity<crate::mascot_stage::MascotStage>> {
+        if cx
+            .try_global::<crate::settings::Preferences>()
+            .is_some_and(|p| !p.composer_mascot)
         {
             return None;
         }
-        if self.busy && self.runner.is_none() {
-            let transcript = self.transcript.clone();
-            self.runner = Some(cx.new(|cx| crate::composer_runner::Runner::new(transcript, cx)));
-        }
-        let runner = self.runner.clone()?;
-        let name = monocode_core::project_appearance::MASCOTS
-            [self.project_appearance.mascot(&self.summary.cwd)];
-        let color = self.project_appearance.color(&self.summary.cwd);
-        runner.update(cx, |r, cx| r.configure(self.busy, name, color, cx));
-        Some(runner)
+        self.sync_stage(cx);
+        self.stage.clone()
     }
+    // Composer.tsx in the inset layout: a frosted, rounded box holding the
+    // field and its toolbar, with the workspace bar sitting under it.
     fn composer(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let radius = COMPOSER_RADIUS;
         let command = if self.follow_ups.draft_selected {
@@ -2849,7 +2886,7 @@ impl Conversation {
         };
         self.input
             .update(cx, |input, cx| input.selected_command(command, cx));
-        let runner = self.composer_runner(cx);
+        let stage = self.mascot_stage(cx);
         let beside = cx
             .try_global::<crate::settings::Preferences>()
             .is_some_and(|p| p.model_controls == "beside");
@@ -3112,9 +3149,9 @@ impl Conversation {
                     )
                     .children(self.attachment_drop_overlay(12.)),
             )
-            .children(runner.map(|runner| {
-                runner.cached(crate::composer_runner::Runner::placement())
-            }))
+            .children(
+                stage.map(|stage| stage.cached(crate::mascot_stage::MascotStage::placement())),
+            )
             .children(self.remote_notice(cx))
             .child(self.workspace_bar(cx))
             .into_any_element()
@@ -3986,6 +4023,17 @@ impl Render for Conversation {
             .children(self.remote_plan_reader(cx))
             .into_any()
     }
+}
+
+/// The project's mascot and colour, as the composer's mascot shows it.
+fn project_mascot(
+    appearance: &monocode_core::project_appearance::ProjectAppearance,
+    cwd: &str,
+) -> (&'static str, u32) {
+    (
+        monocode_core::project_appearance::MASCOTS[appearance.mascot(cwd)],
+        appearance.color(cwd),
+    )
 }
 
 // The composer's `h-6.5` toolbar pills share `bg-selection` and its hover.

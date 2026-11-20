@@ -229,7 +229,10 @@ mod tests {
         ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, WindowBounds, WindowOptions,
         point, size,
     };
-    use monocode_core::{tool::ToolCall, transcript::Row};
+    use monocode_core::{
+        tool::{ToolCall, ToolState},
+        transcript::Row,
+    };
     use std::time::Duration;
 
     fn row(role: &str, text: &str) -> Row {
@@ -410,6 +413,60 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_live_turn_tells_the_header_mascot_what_it_does(cx: &mut TestAppContext) {
+        use crate::mascot3d::acts::State;
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| TranscriptView::new())
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let mut command = ToolCall::new("bash-1", "Bash");
+        command.input = r#"{"command":"npm test"}"#.into();
+        let state = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |view, _, _| {
+                    (view.live_state(), view.last_turn_failed())
+                })
+                .unwrap()
+        };
+        assert_eq!(state(visual), (None, false), "no turn runs");
+        window
+            .update(visual, |view, _, cx| {
+                view.streaming(true, cx);
+                view.patch(
+                    0,
+                    vec![
+                        row("user", "Run the tests"),
+                        row("tool", &serde_json::to_string(&command).unwrap()),
+                    ],
+                    cx,
+                );
+            })
+            .unwrap();
+        assert_eq!(state(visual), (Some(State::Running), false));
+        window
+            .update(visual, |view, _, cx| {
+                command.state = ToolState::Completed;
+                view.patch(
+                    1,
+                    vec![
+                        row("tool", &serde_json::to_string(&command).unwrap()),
+                        row("error", "The tests failed."),
+                    ],
+                    cx,
+                );
+            })
+            .unwrap();
+        assert_eq!(state(visual), (Some(State::Thinking), true));
+        window
+            .update(visual, |view, _, cx| view.streaming(false, cx))
+            .unwrap();
+        assert_eq!(state(visual), (None, true), "the turn ended with an error");
     }
 
     #[gpui::test]

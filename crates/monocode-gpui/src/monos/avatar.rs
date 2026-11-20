@@ -1,47 +1,11 @@
 //! PixelMascot.tsx / pixelMascots.ts rendered as native quads.
+use super::sprite::{paint, sprites, tone};
 use gpui::{AnyElement, Hsla, canvas, prelude::*, px, rgb, rgba};
-use serde::Deserialize;
-use std::sync::LazyLock;
-#[derive(Deserialize)]
-struct Sprite {
-    name: String,
-    rest: Vec<String>,
-    talk: Vec<String>,
-    eyes: [Vec<[u32; 2]>; 2],
-}
-static SPRITES: LazyLock<Vec<Sprite>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("sprites.json")).unwrap());
-fn tone(mut c: Hsla, t: f32) -> Hsla {
-    c.l = if t >= 0. {
-        c.l + (1. - c.l) * t
-    } else {
-        c.l * (1. + t)
-    };
-    c
-}
 fn material(name: &str, x: usize, y: usize, base: Hsla) -> Hsla {
-    match name {
-        "ghost" if y >= 6 => tone(base, -0.08),
-        "robot" => match y {
-            0 => rgb(0xf0d9b1).into(),
-            2 | 3 => tone(base, 0.26),
-            4 => tone(base, -0.24),
-            _ => base,
-        },
-        "cat" if (x == 2 || x == 5) && y == 1 => rgb(0xd78f8b).into(),
-        "cat" if y <= 1 => tone(base, -0.03),
-        "cat" if y == 5 || y == 6 => tone(base, 0.07),
-        "crab" if y <= 1 => tone(base, 0.05),
-        "mushroom" if y >= 5 => rgb(0xf1e3be).into(),
-        "rocket" if y >= 6 => rgb(0xf9c081).into(),
-        "rocket" if y == 5 => tone(base, -0.25),
-        "dino" if y == 2 && x >= 5 => rgb(0xece0ae).into(),
-        "frog" if y == 4 => tone(rgb(0xf5e7ad).into(), -0.03),
-        _ => base,
-    }
+    paint(name, x, y).color(base)
 }
 pub(crate) fn avatar(name: &str, color: u32, status: &str, side: f32, still: bool) -> AnyElement {
-    let index = SPRITES.iter().position(|m| m.name == name).unwrap_or(1);
+    let index = sprites().iter().position(|m| m.name == name).unwrap_or(1);
     let status = status.to_string();
     canvas(
         |_, _, _| {},
@@ -58,7 +22,7 @@ pub(crate) fn avatar(name: &str, color: u32, status: &str, side: f32, still: boo
             let animate = moves && crate::pulse::request(rate, window, cx);
             let t = crate::pulse::elapsed(cx).as_secs_f32();
             let talk = animate && status == "working" && (t * 3.).floor() as u64 % 2 == 1;
-            let sprite = &SPRITES[index];
+            let sprite = &sprites()[index];
             let rows = if talk { &sprite.talk } else { &sprite.rest };
             let unit = bounds.size.width / 16.;
             let hop = if animate {

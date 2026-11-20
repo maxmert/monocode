@@ -786,7 +786,6 @@ pub(crate) struct TranscriptView {
     /// The conversation's git action pill holds the column's left end, so the
     /// jump button moves from the center to the right end.
     jump_beside_pill: bool,
-    jump_anchor: crate::popover::AnchorSlot,
     scroll_bound: bool,
     fold_targets: HashMap<usize, Option<usize>>,
     step_queue: HashMap<usize, Instant>,
@@ -2553,7 +2552,6 @@ impl TranscriptView {
             commit_files: HashMap::new(),
             copied_commit: None,
             jump_beside_pill: false,
-            jump_anchor: Default::default(),
             scroll_bound: false,
             fold_targets: HashMap::new(),
             step_queue: HashMap::new(),
@@ -2645,6 +2643,41 @@ impl TranscriptView {
         self.streaming(false, cx);
         self.rebuild(start, cx);
         cx.notify();
+    }
+
+    /// The running tool call's state in the rows from `from`. Text or
+    /// reasoning after it means it no longer runs.
+    fn running_step(&self, from: usize) -> Option<crate::mascot3d::acts::State> {
+        for row in self.source.get(from..).unwrap_or_default().iter().rev() {
+            match row.role.as_str() {
+                "tool" => {
+                    let call = serde_json::from_str::<ToolCall>(&row.text).ok()?;
+                    return (call.state == ToolState::Running)
+                        .then(|| crate::mascot_stage::state_of(&call));
+                }
+                "reasoning" | "assistant" | "user" => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// What the live turn does, for the composer's mascot: its running tool
+    /// call's state, or thinking. None while no turn streams.
+    pub(crate) fn live_state(&self) -> Option<crate::mascot3d::acts::State> {
+        self.streaming.then(|| {
+            self.running_step(self.live_start)
+                .unwrap_or(crate::mascot3d::acts::State::Thinking)
+        })
+    }
+
+    /// The last turn ended with an error.
+    pub(crate) fn last_turn_failed(&self) -> bool {
+        self.source
+            .iter()
+            .rev()
+            .take_while(|row| !row.is_prompt())
+            .any(|row| row.role == "error")
     }
 
     pub(crate) fn streaming(&mut self, streaming: bool, cx: &mut Context<Self>) {
@@ -5770,9 +5803,6 @@ impl TranscriptView {
             cx.notify();
         }
     }
-    pub(crate) fn jump_bounds(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
-        self.show_jump.then(|| self.jump_anchor.get()).flatten()
-    }
     fn jump_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.follow = Follow::default();
         self.list.set_follow_mode(FollowMode::Tail);
@@ -6014,7 +6044,6 @@ impl Render for TranscriptView {
                                 .child(
                                     div()
                                         .id("jump-to-bottom")
-                                        .child(self.jump_anchor.probe())
                                         .role(Role::Button)
                                         .aria_label("Scroll to bottom")
                                         .relative()

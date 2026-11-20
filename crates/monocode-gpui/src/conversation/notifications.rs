@@ -75,6 +75,7 @@ impl Conversation {
             return false;
         }
         self.approvals.remove(index);
+        self.sync_stage(cx);
         self.status = if !self.approvals.is_empty() {
             "Waiting for approval"
         } else if !self.questions.is_empty() {
