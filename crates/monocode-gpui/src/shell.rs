@@ -7540,20 +7540,20 @@ impl Shell {
         .debug_selector(|| "title-tab-tile-stack".into())
         .into_any_element()
     }
-    /// A pane's tile: a session on its provider's colour with a white mark,
-    /// or, while it works or waits to be seen, its live mark on a neutral
-    /// tile; files and Monos neutral.
+    /// A pane's tile: a session shows its provider's logo by itself, in its
+    /// own colours, or, while it works or waits to be seen, its live mark;
+    /// files and Monos sit on a neutral tile.
     fn pane_tile(&self, mark: &PaneMark, live: bool) -> (Face, AnyElement) {
         match mark {
             PaneMark::Session(provider, lit) => {
                 match lit.filter(|_| live).and_then(|id| self.tab_marks.get(&id)) {
                     Some(view) => (
-                        Face::Neutral,
+                        Face::Bare,
                         view.clone()
                             .cached(StyleRefinement::default().size(px(14.)))
                             .into_any_element(),
                     ),
-                    None => (Face::provider(provider), provider_glyph(provider, 14.)),
+                    None => (Face::Bare, provider_icon(provider, 14.).into_any_element()),
                 }
             }
             PaneMark::File(Some(name)) => (

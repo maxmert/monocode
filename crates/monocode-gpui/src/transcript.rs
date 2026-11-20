@@ -4941,11 +4941,13 @@ impl TranscriptView {
                     .or_insert_with(|| cx.new(|_| crate::phase_tile::PhaseTile::new(turn)))
                     .clone();
                 // Only a fold that opens shows the chevron; a header that just
-                // labels unfolded work keeps the logo.
+                // labels unfolded work keeps the logo. While the turn works,
+                // the spinner stands in for the logo.
+                let spinning = live && !cx.reduce_motion();
                 work_tile.update(cx, |tile, cx| {
                     tile.set(
                         crate::phase_tile::Mark::Provider(provider),
-                        false,
+                        spinning,
                         open && expandable,
                         if open { 1. } else { 0. },
                         cx,
@@ -5105,13 +5107,14 @@ impl TranscriptView {
                             .child(crate::activity::tile_rail(tail))
                     })
                     // A lone step leads with a tile like a group's, coloured by
-                    // the kind of work; while it runs, its spinner sits there.
+                    // the kind of work; while it runs, its spinner sits there by
+                    // itself, with no tile behind it.
                     .when(tiled, |d| {
                         let tile = crate::tab_tile::ACTIVITY_TILE;
                         let lead = if loading {
                             crate::tab_tile::mark_tile(
                                 &tile,
-                                crate::tab_tile::Face::Neutral,
+                                crate::tab_tile::Face::Bare,
                                 crate::session_mark::spinner(
                                     ("tool-loader", message_start),
                                     crate::pulse::Rate::Half,

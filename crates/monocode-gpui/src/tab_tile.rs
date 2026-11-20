@@ -12,13 +12,8 @@ pub(crate) enum Face {
     Neutral,
     /// A solid brand colour, top to bottom, under a white mark.
     Fill(Hsla, Hsla),
-}
-
-impl Face {
-    /// A provider's brand tile, or neutral for a multicolour logo.
-    pub(crate) fn provider(provider: &str) -> Self {
-        provider_tile(provider).map_or(Self::Neutral, |(top, bottom)| Self::Fill(top, bottom))
-    }
+    /// No surface at all: a logo in its own colours stands by itself.
+    Bare,
 }
 
 pub(crate) struct TileSize {
@@ -61,20 +56,23 @@ fn surface(radius: f32, depth: usize, face: Face, lifted: f32, tilt: f32) -> imp
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
+            if matches!(face, Face::Bare) {
+                return;
+            }
             let light = is_light();
             let sheen = white(match face {
                 Face::Fill(..) => 0.16,
                 Face::Neutral if light => 0.35,
-                Face::Neutral => 0.05,
+                Face::Neutral | Face::Bare => 0.05,
             });
             let rim = match face {
                 // A light rim, as on an app icon.
                 Face::Fill(..) => white(0.14),
-                Face::Neutral => content(if depth == 0 { 0.1 } else { 0.06 }),
+                Face::Neutral | Face::Bare => content(if depth == 0 { 0.1 } else { 0.06 }),
             };
             let (top, bottom) = match face {
                 Face::Fill(top, bottom) => (top, bottom),
-                Face::Neutral => neutral_shades(depth),
+                Face::Neutral | Face::Bare => neutral_shades(depth),
             };
             if tilt.abs() > 0.05 {
                 paint_tilted(
@@ -445,11 +443,7 @@ pub(crate) fn file_tile(name: Option<&str>) -> Div {
 /// or a white prompt on a dark tile, like a terminal app's icon.
 pub(crate) fn terminal_tile(agent: Option<&str>) -> Div {
     match agent {
-        Some(provider) => mark_tile(
-            &TAB_TILE,
-            Face::provider(provider),
-            provider_glyph(provider, 14.),
-        ),
+        Some(provider) => mark_tile(&TAB_TILE, Face::Bare, provider_icon(provider, 14.)),
         None => mark_tile(
             &TAB_TILE,
             Face::Fill(gpui::rgb(0x3A3A3C).into(), gpui::rgb(0x1C1C1E).into()),

@@ -11,7 +11,7 @@ use gpui::{Context, Render, SharedString, Transformation, Window, percentage, pr
 pub(crate) enum Mark {
     /// A kind of work, coloured as [`tab_tile::activity_face`] has it.
     Work(&'static str),
-    /// The provider that did the work, on its brand colour.
+    /// The provider that did the work, its logo by itself.
     Provider(SharedString),
 }
 use std::time::{Duration, Instant};
@@ -22,7 +22,8 @@ const MORPH: f32 = 0.3;
 pub(crate) struct PhaseTile {
     group: usize,
     mark: Mark,
-    /// The phase is running: its spinner stands in for the glyph.
+    /// The phase is running: its spinner stands in for the glyph, with no
+    /// tile behind it.
     spinning: bool,
     /// The phase is open and settled, so the chevron stays.
     open: bool,
@@ -107,11 +108,11 @@ impl Render for PhaseTile {
         if moving {
             window.request_animation_frame();
         }
-        // The compaction step's dots stand in for the group's icon until its
-        // work settles.
+        // While the work runs, the spinner stands in for the icon or the
+        // logo, by itself: no tile behind it, no outline.
         let (face, mark, ink) = if self.spinning {
             (
-                tab_tile::Face::Neutral,
+                tab_tile::Face::Bare,
                 crate::session_mark::spinner(
                     ("phase-loader", self.group),
                     crate::pulse::Rate::Half,
@@ -122,16 +123,11 @@ impl Render for PhaseTile {
         } else {
             match &self.mark {
                 Mark::Work(glyph) => tab_tile::activity_face(glyph),
+                // The provider's logo stands by itself.
                 Mark::Provider(provider) => (
-                    tab_tile::Face::provider(provider),
-                    provider_glyph(provider, 12.),
-                    // White on a brand colour; a multicolour logo's tile is
-                    // neutral, and takes the neutral tile's ink.
-                    if provider_tile(provider).is_some() {
-                        gpui::white()
-                    } else {
-                        tab_tile::tile_ink()
-                    },
+                    tab_tile::Face::Bare,
+                    provider_icon(provider, 14.).into_any_element(),
+                    content(0.6),
                 ),
             }
         };
