@@ -164,29 +164,29 @@ impl SettingsView {
                         "Use by default"
                     },
                     false,
-                    selected || selected_model.is_none() || installed.is_none(),
+                    // A default provider needs no known model: its CLI then
+                    // starts with its own default model.
+                    selected || installed.is_none(),
                 )
+                .debug_selector(move || format!("settings-default-provider-{}", kind.id()))
                 .child(if selected {
                     "Default"
                 } else {
                     "Use by default"
                 })
-                .when(
-                    !selected && selected_model.is_some() && installed.is_some(),
-                    |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            let scope = this.provider_scope.clone();
-                            this.update(cx, |p| {
-                                if scope == "global" {
-                                    p.default_provider = Some(kind.id().into());
-                                } else {
-                                    p.project_providers.entry(scope).or_default().provider =
-                                        Some(kind.id().into());
-                                }
-                            })
-                        }))
-                    },
-                )
+                .when(!selected && installed.is_some(), |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        let scope = this.provider_scope.clone();
+                        this.update(cx, |p| {
+                            if scope == "global" {
+                                p.default_provider = Some(kind.id().into());
+                            } else {
+                                p.project_providers.entry(scope).or_default().provider =
+                                    Some(kind.id().into());
+                            }
+                        })
+                    }))
+                })
                 .into_any_element(),
             ];
             if let Some(model) = &selected_model {

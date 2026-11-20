@@ -194,3 +194,38 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
     assert_eq!(switch.size, size(px(36.), px(20.)));
     assert!(switch.right() <= px(700.));
 }
+
+#[gpui::test]
+fn any_installed_provider_can_become_the_default_without_a_model_list(cx: &mut TestAppContext) {
+    let window = window(Section::Providers, cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.prefs.default_provider = Some("claude".into());
+            view.discovery.binaries = vec![
+                (
+                    monocode_core::provider::Kind::Claude,
+                    Some("/usr/local/bin/claude".into()),
+                ),
+                (
+                    monocode_core::provider::Kind::Codex,
+                    Some("/usr/local/bin/codex".into()),
+                ),
+            ];
+            // No Codex conversation is open, so Settings knows no Codex models.
+            view.ctx.catalogs.clear();
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let codex = visual
+        .debug_bounds("settings-default-provider-codex")
+        .expect("Codex offers Use by default");
+    visual.simulate_click(codex.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.prefs.default_provider.as_deref(), Some("codex"));
+        })
+        .unwrap();
+}

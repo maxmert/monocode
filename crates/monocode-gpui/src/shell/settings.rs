@@ -64,6 +64,31 @@ impl Shell {
                 catalogs.insert(session.summary.provider.clone(), models);
             }
         }
+        // A provider with no open conversation still lists the models it
+        // reported last time, so Settings can pick its default model too.
+        if let Some(center) = crate::accounts::get(cx) {
+            for kind in Kind::ALL {
+                if catalogs.contains_key(kind.id()) {
+                    continue;
+                }
+                let profile = profiles
+                    .get(&kind)
+                    .map(|id| center.read(cx).profile(id))
+                    .unwrap_or_default();
+                let models: Vec<_> = monocode_core::catalog::cached_models_for(kind, &profile)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|model| {
+                        let name = crate::pickers::model_display_name(kind, &model.id, &model.name)
+                            .to_string();
+                        (model.id, name)
+                    })
+                    .collect();
+                if !models.is_empty() {
+                    catalogs.insert(kind.id().to_owned(), models);
+                }
+            }
+        }
         SettingsContext {
             remote: Some(self.remote.clone()),
             mobile: self.mobile_status(),
