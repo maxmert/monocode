@@ -830,6 +830,8 @@ impl Shell {
             self.preview_close = None;
         }
         self.sessions.remove(&id);
+        // A deleted conversation also ends its Remote Control.
+        monocode_core::provider::remote_control::forget(id);
         self.session_summaries.remove(&id);
         self.draft_sessions.remove(&id);
         self.history_recency.remove(&id);

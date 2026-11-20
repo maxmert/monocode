@@ -16,6 +16,9 @@ impl Shell {
                 } => this.select_provider_account(*kind, id, project, *session, cx),
                 AccountEvent::Removing(kind, id) => {
                     for view in this.sessions.values() {
+                        view.update(cx, |v, cx| v.forget_queued_account(*kind, id, cx));
+                    }
+                    for view in this.sessions.values() {
                         if view.read(cx).summary.provider == kind.id()
                             && view.read(cx).settings.account.id == *id
                         {
@@ -105,57 +108,21 @@ impl Shell {
             return;
         }
         if current.settings.account.id == id {
+            // Choosing the current account again cancels a queued switch.
+            view.update(cx, |v, cx| v.cancel_queued_account(cx));
             return;
         }
-        // An idle conversation moves to the account in place, limited or not.
-        // Only a running turn falls through to a fresh session.
-        if !current.busy {
-            if current.summary.has_messages || current.account_recovery_limit(cx).is_some() {
-                view.update(cx, |v, cx| v.switch_account(profile, cx));
-            } else {
-                view.update(cx, |v, cx| v.set_blank_account(profile, cx));
-                self.update_usage_provider(cx);
-            }
-            return;
+        // The conversation always moves to the account in place, limited or
+        // not. A running turn finishes on its own account; the switch follows.
+        if current.busy
+            || current.summary.has_messages
+            || current.account_recovery_limit(cx).is_some()
+        {
+            view.update(cx, |v, cx| v.queue_account_switch(profile, cx));
+        } else {
+            view.update(cx, |v, cx| v.set_blank_account(profile, cx));
+            self.update_usage_provider(cx);
         }
-        let mut settings = current.settings.clone();
-        settings.account = profile;
-        settings.mono = None;
-        settings.usage_limit = None;
-        settings.handoff = None;
-        settings.turns.clear();
-        settings.operator_enabled = false;
-        settings.revision = 0;
-        let cwd = current.summary.cwd.clone();
-        let store = self.store.clone();
-        let revision = self.navigation_revision;
-        let work = cx.background_executor().spawn(async move {
-            let store = locked(&store)?;
-            let summary = store.create(kind.id(), &cwd)?;
-            store.save_agent_settings(summary.id, &settings)?;
-            Ok::<_, String>((summary, settings))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((summary, settings)) => {
-                    let id = summary.id;
-                    this.add(summary, cx);
-                    this.sessions[&id].update(cx, |v, cx| v.install_transfer(settings, None, cx));
-                    if this.navigation_revision == revision {
-                        this.activate_session(id, window, cx);
-                    } else {
-                        this.invalidate_chrome(cx);
-                        cx.notify();
-                    }
-                }
-                Err(error) => {
-                    this.error = Some(error);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 }
 
@@ -326,6 +293,94 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         account_switch(cx, false, false, false);
+    }
+
+    #[gpui::test]
+    fn switching_accounts_during_a_turn_keeps_the_session_until_the_turn_ends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (window, _, id) = crate::shell::tests::window(cx);
+        let (account, count) = window
+            .update(cx, |shell, _, cx| {
+                let center = crate::accounts::get(cx).unwrap();
+                let account = center.update(cx, |center, _| {
+                    center.book.add(Kind::Claude, "Personal").unwrap()
+                });
+                locked(&shell.store)
+                    .unwrap()
+                    .save_provider_accounts(&center.read(cx).book)
+                    .unwrap();
+                shell.sessions[&id].update(cx, |view, _| {
+                    // Block provider launch at preflight: no live request.
+                    view.settings.worktree_removed = true;
+                    view.summary.has_messages = true;
+                });
+                (account.id, shell.sessions.len())
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // Load history first, so the running turn below stays the only state.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |view, cx| view.load(cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |view, _| view.busy = true);
+                shell.select_provider_account(
+                    Kind::Claude,
+                    &account,
+                    "/work/monocode",
+                    Some(id),
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.sessions.len(), count, "no new tab opens");
+                let view = shell.sessions[&id].read(cx);
+                assert_eq!(view.settings.account.id, monocode_core::accounts::DEFAULT);
+                assert_eq!(
+                    view.queued_account().map(|p| p.id.as_str()),
+                    Some(account.as_str())
+                );
+                // Choosing the current account again cancels the queued switch.
+                shell.select_provider_account(
+                    Kind::Claude,
+                    monocode_core::accounts::DEFAULT,
+                    "/work/monocode",
+                    Some(id),
+                    cx,
+                );
+                assert!(shell.sessions[&id].read(cx).queued_account().is_none());
+                shell.select_provider_account(
+                    Kind::Claude,
+                    &account,
+                    "/work/monocode",
+                    Some(id),
+                    cx,
+                );
+                // The turn ends: the queued account takes over this session.
+                shell.sessions[&id].update(cx, |view, cx| {
+                    view.busy = false;
+                    view.apply_queued_account(cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.sessions.len(), count);
+                let view = shell.sessions[&id].read(cx);
+                assert_eq!(view.summary.id, id);
+                assert_eq!(view.settings.account.id, account);
+                assert!(view.queued_account().is_none());
+            })
+            .unwrap();
     }
 
     #[gpui::test]

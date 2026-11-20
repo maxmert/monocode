@@ -96,6 +96,7 @@ for line in sys.stdin:
         run_turn_using(
             TurnInput {
                 summary,
+                attach: false,
                 prompt,
                 settings: Settings {
                     prepared_prompt,

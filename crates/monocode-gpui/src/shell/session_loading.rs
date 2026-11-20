@@ -22,6 +22,10 @@ impl Metadata<'_> {
     pub(super) fn has_saved_draft(&self) -> bool {
         self.live.map_or(self.draft, Conversation::has_saved_draft)
     }
+    /// Remote Control lives with the conversation's view and process.
+    pub(super) fn remote_control(&self) -> Option<crate::conversation::RemoteMark> {
+        self.live.and_then(Conversation::remote_control_mark)
+    }
 }
 
 impl Shell {

@@ -26,7 +26,18 @@ struct TurnInput {
     summary: Session,
     prompt: String,
     settings: Settings,
+    /// The Claude app started this turn; Claude already runs its prompt.
+    attach: bool,
 }
+/// A Remote Control change that a turn reports to its conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RemoteChange {
+    Link(Option<provider::remote_control::Link>),
+    Failed(String),
+}
+/// The first text of a turn from the Claude app, until Claude's transcript
+/// gives the real prompt.
+pub(crate) const PHONE_PROMPT: &str = "Message from the Claude app";
 pub(crate) struct Update {
     pub(crate) worktree_cwd: Option<String>,
     pub(crate) commands: Option<Vec<provider::NativeCommand>>,
@@ -54,6 +65,7 @@ pub(crate) struct Update {
     pub(crate) questions_resolved: Vec<String>,
     pub(crate) handoff: Option<Option<monocode_core::agent::Handoff>>,
     pub(crate) status: String,
+    pub(crate) remote_control: Vec<RemoteChange>,
     pub(crate) finished: bool,
 }
 fn publish(
@@ -97,6 +109,7 @@ pub(crate) fn run_turn(
             summary,
             prompt,
             settings,
+            attach: false,
         },
         controls,
         store,
@@ -104,6 +117,105 @@ pub(crate) fn run_turn(
         tx,
         provider::resolve,
     );
+}
+
+/// Runs the turn that the Claude app started in a conversation with Remote
+/// Control. Its prompt row shows the phone's prompt once Claude reports it.
+pub(crate) fn run_attached_turn(
+    summary: Session,
+    settings: Settings,
+    controls: std::sync::mpsc::Receiver<Control>,
+    store: Database,
+    cancel: Arc<AtomicBool>,
+    tx: async_channel::Sender<Update>,
+) {
+    run_turn_using(
+        TurnInput {
+            summary,
+            prompt: PHONE_PROMPT.into(),
+            settings,
+            attach: true,
+        },
+        controls,
+        store,
+        cancel,
+        tx,
+        provider::resolve,
+    );
+}
+
+/// The provider request of the conversation's next turn, without a prompt.
+/// Remote Control needs the same launch as a turn, or the next turn would
+/// replace its process.
+fn idle_request(
+    summary: &Session,
+    mut settings: Settings,
+    store: &Database,
+) -> Result<Request, String> {
+    if settings.account.root.is_none() && settings.account.id != monocode_core::accounts::DEFAULT {
+        settings.account.root = locked(store)
+            .ok()
+            .and_then(|s| s.data_dir().map(std::path::Path::to_path_buf));
+    }
+    settings.operator_enabled |= settings.operator;
+    let kind = Kind::parse(&summary.provider)
+        .ok_or_else(|| format!("Unknown provider: {}", summary.provider))?;
+    let binary = provider::resolve(kind).ok_or_else(|| kind.unavailable_hint().to_owned())?;
+    if !settings.text_only {
+        // The visual capability is stable per session; this only reads it.
+        let visual = monocode_core::visual_bridge::Server::start(summary.id)?;
+        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        settings.environment.extend(visual.environment(&executable));
+    }
+    Ok(Request {
+        kind,
+        binary,
+        cwd: settings
+            .worktree_cwd
+            .as_deref()
+            .unwrap_or(&summary.cwd)
+            .into(),
+        prompt: String::new(),
+        provider_id: summary.provider_id.clone(),
+        model: settings.model.clone(),
+        settings,
+    })
+}
+
+/// Turns Claude Remote Control on or off while no turn runs.
+pub(crate) fn remote_control(
+    summary: Session,
+    settings: Settings,
+    store: Database,
+    enabled: bool,
+    name: Option<String>,
+) -> Result<Option<provider::remote_control::Link>, String> {
+    let request = idle_request(&summary, settings, &store)?;
+    provider::remote_control::set(summary.id, request, enabled, name)
+}
+
+/// Gives the held Remote Control process the conversation's new settings.
+pub(crate) fn sync_remote_control(
+    summary: Session,
+    settings: Settings,
+    store: Database,
+) -> Result<(), String> {
+    let request = idle_request(&summary, settings, &store)?;
+    provider::remote_control::sync(summary.id, request)
+}
+
+fn run_provider(
+    attach: bool,
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    controls: std::sync::mpsc::Receiver<Control>,
+    emit: impl FnMut(Vec<Event>) -> Result<(), String>,
+) -> Result<(), String> {
+    if attach {
+        provider::attach(request, cancel, controls, emit)
+    } else {
+        provider::run_with_controls(request, cancel, Some(controls), emit)
+    }
 }
 
 fn run_turn_using(
@@ -118,7 +230,11 @@ fn run_turn_using(
         summary,
         prompt,
         mut settings,
+        attach,
     } = input;
+    // The turn's prompt row, which a prompt from the Claude app fills.
+    let mut prompt_row = None;
+    let mut phone_prompt_placed = !attach;
     if settings.account.root.is_none() && settings.account.id != monocode_core::accounts::DEFAULT {
         settings.account.root = locked(&store)
             .ok()
@@ -181,6 +297,7 @@ fn run_turn_using(
         } else {
             "user"
         });
+        prompt_row = Some(start);
         if let Some(at) = settings
             .turn_model
             .as_ref()
@@ -262,6 +379,7 @@ fn run_turn_using(
                     "Connecting…"
                 }
                 .into(),
+                remote_control: Vec::new(),
                 finished: false,
             },
         )?;
@@ -310,6 +428,7 @@ fn run_turn_using(
                     questions_resolved: Vec::new(),
                     handoff: None,
                     status: "Connecting…".into(),
+                    remote_control: Vec::new(),
                     finished: false,
                 },
             )?;
@@ -358,6 +477,7 @@ fn run_turn_using(
                     questions_resolved: Vec::new(),
                     handoff: None,
                     status: "Preparing handoff…".into(),
+                    remote_control: Vec::new(),
                     finished: false,
                 },
             )?;
@@ -418,6 +538,7 @@ fn run_turn_using(
                     questions_resolved: Vec::new(),
                     handoff: Some(Some(prepared)),
                     status: "Connecting…".into(),
+                    remote_control: Vec::new(),
                     finished: false,
                 },
             )?;
@@ -569,6 +690,10 @@ fn run_turn_using(
             settings
                 .environment
                 .extend(visual_bridge.environment(&executable));
+        }
+        // A turn from the Claude app sends no prompt, so it introduces nothing.
+        if visual_bridge.is_some() && !attach {
+            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
             visual_introduction = visual_discovery::Discovery::prepare(
                 &*locked(&store)?,
                 summary.id,
@@ -597,7 +722,7 @@ fn run_turn_using(
         let mut tool_rows = std::collections::HashMap::new();
         // The running-work list attributes the provider and its tools to this session.
         let result = monocode_core::process::owned_by(summary.id, || {
-            provider::run_with_controls(request, cancel.clone(), Some(controls), |events| {
+            run_provider(attach, request, cancel.clone(), controls, |events| {
                 // Cancellation freezes the transcript, even while the native
                 // provider drains its interrupt acknowledgement.
                 if cancel.load(Ordering::Relaxed) {
@@ -630,6 +755,7 @@ fn run_turn_using(
                 let mut boundary = false;
                 let mut commands = None;
                 let mut provider_turn_id = None;
+                let mut remote_control = Vec::new();
                 for event in events {
                     match event {
                         Event::Commands(discovered) => commands = Some(discovered),
@@ -692,6 +818,28 @@ fn run_turn_using(
                             follow_up_delivered.push(message.id);
                         }
                         Event::FollowUpFailed { id, error } => follow_up_errors.push((id, error)),
+                        Event::RemoteControl(link) => remote_control.push(RemoteChange::Link(link)),
+                        Event::RemoteControlFailed(error) => {
+                            remote_control.push(RemoteChange::Failed(error))
+                        }
+                        Event::RemotePrompt(text) => {
+                            if !phone_prompt_placed && let Some(at) = prompt_row {
+                                // The turn's own prompt row waited for this text.
+                                phone_prompt_placed = true;
+                                transcript.rows[at].text = text;
+                                start = start.min(at);
+                                pending.changed(at);
+                            } else {
+                                // The Claude app's prompt joins a running turn.
+                                let at = transcript.begin("user");
+                                transcript.rows[at].sent_at = Some(monocode_core::time::now_ms());
+                                transcript.append(&text);
+                                transcript.begin("assistant");
+                                start = start.min(at);
+                                pending.changed(at);
+                            }
+                            boundary = true;
+                        }
                         Event::BeginAssistant => {
                             if transcript
                                 .rows
@@ -895,6 +1043,7 @@ fn run_turn_using(
                             questions_resolved,
                             handoff,
                             status,
+                            remote_control,
                             finished: false,
                         },
                     )
@@ -1088,6 +1237,7 @@ fn run_turn_using(
         questions_resolved: Vec::new(),
         handoff,
         status,
+        remote_control: Vec::new(),
         finished: true,
     });
 }

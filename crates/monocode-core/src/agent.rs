@@ -226,6 +226,12 @@ pub struct Approval {
 #[derive(Clone, Debug)]
 pub enum Decision {
     Steer(crate::follow_up::Message),
+    /// Claude Remote Control for the running process, with the session's
+    /// name in the Claude app. It is not an answer to a pending request.
+    RemoteControl {
+        enabled: bool,
+        name: Option<String>,
+    },
     Allow,
     Session,
     Deny,

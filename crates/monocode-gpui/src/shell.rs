@@ -30,6 +30,7 @@ mod project_settings;
 mod quick_composer;
 mod quick_open;
 mod rails;
+mod remote_control;
 mod remote_projects;
 mod remote_sessions;
 mod search;
@@ -1214,6 +1215,11 @@ impl Shell {
             this.scan_external_editors(cx);
         }
         this.observe_accounts(cx);
+        // One process-wide notifier: test windows must not replace each
+        // other's, which would wake a finished test's scheduler.
+        if !cfg!(test) {
+            this.observe_remote_control(cx);
+        }
         this.load_note_count(cx);
         this.observe_picker_preferences(cx);
         let mono_owner = cx.weak_entity();
@@ -6338,6 +6344,9 @@ impl Shell {
                 )
             });
         let suffix = self.session_suffix(id, &session, compact, cx);
+        let remote = session
+            .remote_control()
+            .map(|state| remote_control::remote_control_badge("session-remote", id, state, 12.));
         let body = if compact {
             div()
                 .w_full()
@@ -6346,6 +6355,7 @@ impl Shell {
                 .gap(px(if nested { 6. } else { 8. }))
                 .child(mark)
                 .child(title)
+                .children(remote)
                 .when(has_badges, |d| d.child(badges))
                 .child(suffix)
                 .into_any_element()
@@ -6366,6 +6376,7 @@ impl Shell {
                             d.child(icon("pin", 12.).text_color(content(0.45)))
                         })
                         .child(title)
+                        .children(remote)
                         .child(suffix),
                 )
                 .child(
@@ -8101,6 +8112,22 @@ impl Shell {
                     .into_iter()
                     .filter(|pane| self.session_summaries.contains_key(pane))
                     .any(|pane| self.session_metadata(pane, cx).has_saved_draft());
+                // Any chat in the tab with Remote Control shows the phone; a
+                // connected one wins.
+                let remote = (tab_width(&TitleTab::Session(id)) >= NARROW_TAB)
+                    .then(|| {
+                        self.workspace
+                            .layout(id)
+                            .leaf_ids()
+                            .into_iter()
+                            .filter(|pane| self.session_summaries.contains_key(pane))
+                            .filter_map(|pane| self.session_metadata(pane, cx).remote_control())
+                            .max()
+                    })
+                    .flatten()
+                    .map(|state| {
+                        remote_control::remote_control_badge("title-tab-remote", id, state, 12.)
+                    });
                 let tab = div()
                     .id(("tab", id as usize))
                     .debug_selector(move || format!("title-tab-{id}"))
@@ -8156,7 +8183,8 @@ impl Shell {
                                 (leaving, dir, progress),
                                 active,
                                 hovered,
-                            )),
+                            ))
+                            .children(remote),
                     )
                     .when(close, |d| {
                         d.child(

@@ -69,9 +69,11 @@ impl Protocol {
                 } else {
                     request.prompt.clone()
                 };
+                let content = request.claude_content(&prompt)?;
+                let uuid = super::remote_control::prompt_uuid(self);
                 write_json(
                     stdin,
-                    json!({"type":"user","session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":request.claude_content(&prompt)?}}),
+                    json!({"type":"user","session_id":"","parent_tool_use_id":null,"uuid":uuid,"message":{"role":"user","content":content}}),
                 )?;
                 self.text_key = None;
                 return Ok(vec![Event::FollowUp(message)]);

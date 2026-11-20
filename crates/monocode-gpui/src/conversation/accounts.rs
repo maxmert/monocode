@@ -224,6 +224,141 @@ impl Conversation {
         cx.emit(SessionChanged);
         cx.notify();
     }
+    /// Picks the account for this conversation. The conversation always stays
+    /// in this tab: a running turn finishes on its own account, and the
+    /// switch follows when that turn ends.
+    pub(crate) fn queue_account_switch(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        if self.settings.account.id == profile.id {
+            self.cancel_queued_account(cx);
+            return;
+        }
+        if !self.busy && !self.stopping {
+            self.queued_account = None;
+            self.switch_account(profile, cx);
+            return;
+        }
+        self.queued_account = Some(profile);
+        cx.emit(SessionChanged);
+        cx.notify();
+    }
+    pub(crate) fn cancel_queued_account(&mut self, cx: &mut Context<Self>) {
+        if self.queued_account.take().is_some() {
+            cx.emit(SessionChanged);
+            cx.notify();
+        }
+    }
+    /// A removed account can no longer receive a queued switch.
+    pub(crate) fn forget_queued_account(&mut self, kind: Kind, id: &str, cx: &mut Context<Self>) {
+        if Kind::from_id(&self.summary.provider) == kind
+            && self.queued_account.as_ref().is_some_and(|p| p.id == id)
+        {
+            self.cancel_queued_account(cx);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn queued_account(&self) -> Option<&Profile> {
+        self.queued_account.as_ref()
+    }
+    /// Runs when a turn ends: the queued account takes over the conversation.
+    pub(crate) fn apply_queued_account(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.stopping {
+            return;
+        }
+        if let Some(profile) = self.queued_account.take() {
+            self.switch_account(profile, cx);
+        }
+    }
+    fn stop_and_switch_account(&mut self, cx: &mut Context<Self>) {
+        if self.queued_account.is_none() {
+            return;
+        }
+        if self.busy {
+            // The turn's final update clears `stopping` and applies the switch.
+            self.stop(cx);
+        } else {
+            self.apply_queued_account(cx);
+        }
+    }
+    pub(super) fn queued_account_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let profile = self.queued_account.as_ref()?;
+        let kind = Kind::from_id(&self.summary.provider);
+        let label = crate::accounts::get(cx)?
+            .read(cx)
+            .book
+            .list(kind)
+            .into_iter()
+            .find(|account| account.id == profile.id)?
+            .label;
+        let stopping = self.stopping;
+        let message = format!("Switches to {label} after this turn");
+        Some(
+            div()
+                .id("queued-account-notice")
+                .debug_selector(|| "queued-account-notice".into())
+                .role(Role::Status)
+                .aria_label(SharedString::from(message.clone()))
+                .px(px(8.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .child(
+                    div()
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded_t(px(10.))
+                        .border_1()
+                        .border_b_0()
+                        .border_color(content(0.12))
+                        .bg(content(0.05))
+                        .px(px(8.))
+                        .child(icon("account-user", 14.).text_color(content(0.6)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_color(content(0.85))
+                                .child(message),
+                        )
+                        .child(
+                            usage_button(
+                                "stop-and-switch-account",
+                                "Stop and switch now",
+                                false,
+                                stopping,
+                                false,
+                            )
+                            .child("Stop and switch now")
+                            .when(!stopping, |d| {
+                                d.on_click(
+                                    cx.listener(|this, _, _, cx| this.stop_and_switch_account(cx)),
+                                )
+                            }),
+                        )
+                        .child(
+                            usage_button(
+                                "cancel-account-switch",
+                                "Cancel the account switch",
+                                false,
+                                false,
+                                false,
+                            )
+                            .w(px(24.))
+                            .px_0()
+                            .child(
+                                icon("close", 14.)
+                                    .text_color(content(0.55))
+                                    .group_hover("cancel-account-switch", |s| {
+                                        s.text_color(content(1.))
+                                    }),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_queued_account(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
     /// Moves this conversation to another account in place. A limited
     /// session resumes on the new account; an idle one just waits for the
     /// next message there.
@@ -320,9 +455,13 @@ impl Conversation {
                 this.catalog.clear();
                 this.refresh_catalog(cx);
                 this.save_settings(cx);
+                this.restart_remote_control_for_account(cx);
                 if limited {
                     this.resume_usage(cx);
                 } else {
+                    // Messages queued during a turn whose switch waited for
+                    // its end now go to the new account.
+                    this.pump_follow_ups(cx);
                     cx.emit(SessionChanged);
                     cx.notify();
                 }

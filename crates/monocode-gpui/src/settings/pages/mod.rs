@@ -8,6 +8,7 @@ mod inbox;
 mod keybindings;
 mod mcp;
 mod mobile;
+pub(crate) use mobile::{Qr, qr, qr_canvas};
 mod monos;
 mod providers;
 mod skills;

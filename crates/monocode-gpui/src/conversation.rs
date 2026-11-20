@@ -15,6 +15,8 @@ mod mobile;
 mod mono;
 mod notifications;
 mod remote;
+mod remote_control;
+pub(crate) use remote_control::RemoteMark;
 pub(crate) mod remote_plans;
 mod response_menu;
 #[cfg(test)]
@@ -97,6 +99,8 @@ const YELLOW_300: u32 = 0xffdf20;
 const SKY_300: u32 = 0x74d4ff;
 const FUCHSIA_300: u32 = 0xf4a8ff;
 const AMBER_400: u32 = 0xffb900;
+/// Tailwind emerald-400: Remote Control is connected.
+const EMERALD_400: u32 = 0x00d492;
 fn tint(color: u32, alpha: f32) -> gpui::Hsla {
     let mut c: gpui::Hsla = gpui::rgb(color).into();
     c.a = alpha;
@@ -116,6 +120,14 @@ enum ComposerMenu {
     Setting(usize),
     /// The commit pill's chevron above the composer.
     GitActions,
+}
+/// What a running turn's updates are checked against.
+pub(super) struct TurnContext {
+    pub generation: u64,
+    pub source_provider: String,
+    pub source_account: String,
+    pub worktree_message: String,
+    pub turn_model_id: Option<String>,
 }
 struct OpenMenu {
     kind: ComposerMenu,
@@ -193,6 +205,9 @@ pub(crate) struct Conversation {
     catalog: Vec<Model>,
     catalog_epoch: u64,
     account_switching: bool,
+    /// An account picked while a turn ran; it takes over when that turn ends.
+    queued_account: Option<monocode_core::accounts::Profile>,
+    remote_control: remote_control::State,
     _usage_clock: gpui::Task<()>,
     _account_usage: Option<Subscription>,
     approvals: std::collections::VecDeque<Approval>,
@@ -653,6 +668,8 @@ impl Conversation {
             catalog: Vec::new(),
             catalog_epoch: 0,
             account_switching: false,
+            queued_account: None,
+            remote_control: Default::default(),
             _usage_clock: usage_clock,
             _account_usage: account_usage,
             approvals: Default::default(),
@@ -1120,15 +1137,7 @@ impl Conversation {
         self.app_read_only = self.settings.plan
             || self.settings.orchestrator
             || self.settings.access == AccessMode::ReadOnly;
-        let mut settings = self.settings.clone();
-        if let Some(model) = self.model_info() {
-            for control in &model.controls {
-                settings
-                    .model_settings
-                    .entry(control.id.clone())
-                    .or_insert_with(|| control.current.clone());
-            }
-        }
+        let mut settings = self.launch_settings(cx);
         settings.turn_model = Some(monocode_core::agent::TurnInfo {
             provider: self.summary.provider.clone(),
             model: model_label.to_string(),
@@ -1145,11 +1154,6 @@ impl Conversation {
                 settings.prepared_prompt = Some(prepared);
             }
         }
-        settings.disable_claude_hooks = cx
-            .try_global::<crate::settings::Preferences>()
-            .is_some_and(|p| !p.claude_hooks);
-        settings.model = self.model.clone();
-        settings.environment.extend(self.app_environment.clone());
         if settings.remote_action.as_ref().is_none_or(|action| {
             (action["type"] == "send"
                 && action["draftBlockId"].is_null()
@@ -1191,10 +1195,11 @@ impl Conversation {
         }
         let (controls, control_rx) = std::sync::mpsc::channel();
         self.controls = Some(controls);
+        self.remote_control_with_first_turn();
         self.approvals.clear();
         self.questions.clear();
         let (tx, rx) = async_channel::bounded(8);
-        let mut turn_model_id = settings
+        let turn_model_id = settings
             .turn_model
             .as_ref()
             .and_then(|turn| turn.model_id.clone())
@@ -1214,6 +1219,52 @@ impl Conversation {
                 }
             })
             .detach();
+        self.consume_turn(
+            rx,
+            TurnContext {
+                generation,
+                source_provider,
+                source_account,
+                worktree_message,
+                turn_model_id,
+            },
+            cx,
+        );
+        cx.emit(SessionChanged);
+        cx.notify();
+    }
+    /// The provider settings of the next turn, before its prompt.
+    pub(super) fn launch_settings(&self, cx: &gpui::App) -> Settings {
+        let mut settings = self.settings.clone();
+        if let Some(model) = self.model_info() {
+            for control in &model.controls {
+                settings
+                    .model_settings
+                    .entry(control.id.clone())
+                    .or_insert_with(|| control.current.clone());
+            }
+        }
+        settings.disable_claude_hooks = cx
+            .try_global::<crate::settings::Preferences>()
+            .is_some_and(|p| !p.claude_hooks);
+        settings.model = self.model.clone();
+        settings.environment.extend(self.app_environment.clone());
+        settings
+    }
+    /// Applies a running turn's updates to this conversation until it ends.
+    pub(super) fn consume_turn(
+        &mut self,
+        rx: async_channel::Receiver<crate::runtime::Update>,
+        turn: TurnContext,
+        cx: &mut Context<Self>,
+    ) {
+        let TurnContext {
+            generation,
+            source_provider,
+            source_account,
+            worktree_message,
+            mut turn_model_id,
+        } = turn;
         cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
                 // Land each update on the spinners' 30Hz beat: the reply then
@@ -1272,6 +1323,9 @@ impl Conversation {
                                 v.stop_streaming(cx);
                             }
                         });
+                        for change in update.remote_control {
+                            this.apply_remote_change(change, cx);
+                        }
                         if let Some(id) = update.provider_turn_id {
                             this.transcript
                                 .update(cx, |view, _| view.record_provider_turn(id));
@@ -1525,6 +1579,10 @@ impl Conversation {
                             this.refresh_git(cx);
                             this.run_history_actions(cx);
                             this.mono_flush_external(cx);
+                            // The Claude app may have started a turn meanwhile. It
+                            // runs first; a queued account switch follows it.
+                            this.attach_remote_turn(cx);
+                            this.apply_queued_account(cx);
                             cx.emit(SessionChanged);
                         } else if incoming_notification_input
                             || mono_queue_changed
@@ -1542,8 +1600,6 @@ impl Conversation {
             }
         })
         .detach();
-        cx.emit(SessionChanged);
-        cx.notify();
     }
     fn begin_turn(&mut self, cx: &mut Context<Self>) {
         self.submission_generation = self.submission_generation.wrapping_add(1);
@@ -1982,6 +2038,7 @@ impl Conversation {
         cx.notify();
     }
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        self.sync_remote_control(cx);
         self.settings.revision = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -2031,7 +2088,7 @@ impl Conversation {
                 let kind = Kind::from_id(&self.summary.provider);
                 if center.read(cx).book.exists(kind, id) {
                     let profile = center.read(cx).profile(id);
-                    self.switch_account(profile, cx);
+                    self.queue_account_switch(profile, cx);
                 }
             }
             return;
@@ -2099,6 +2156,11 @@ impl Conversation {
                 }
                 "plan" | "operator" | "orchestrator" | "draft" => {
                     self.toggle_mode(id, cx);
+                    return;
+                }
+                "remote-control" => {
+                    let enabled = !self.remote_control_on();
+                    self.set_remote_control(enabled, cx);
                     return;
                 }
                 _ => return,
@@ -2568,12 +2630,20 @@ impl Conversation {
                             .disabled(self.busy || self.follow_ups.state.draft.is_some()),
                     ]
                     .into_iter()
+                    .chain(self.remote_control_available().then(|| {
+                        MenuAction::new("remote-control", "Remote Control")
+                            .icon("smart-phone")
+                            .icon_color(tint(EMERALD_400, 0.8))
+                            .description("Continue from the Claude app or claude.ai/code")
+                            .disabled(self.remote_control.pending)
+                    }))
                     .map(|action| {
                         let checked = match action.id.as_ref() {
                             "plan" => self.settings.plan,
                             "draft" => self.draft_active(cx),
                             "operator" => self.settings.operator,
                             "orchestrator" => self.settings.orchestrator,
+                            "remote-control" => self.remote_control_on(),
                             _ => false,
                         };
                         action.checked(checked).into()
@@ -2846,6 +2916,8 @@ impl Conversation {
             .children(self.model_list_popover(cx))
             .children(self.orchestration_card(cx))
             .children(if self.is_remote() { None } else { self.usage_notice(false, cx) })
+            .children(if self.is_remote() { None } else { self.queued_account_notice(cx) })
+            .children(if self.is_remote() { None } else { self.remote_control_card(cx) })
             .child(self.changes_shelf(window, cx))
             .child(self.background_shelf(window, cx))
             .child(self.message_queue(window, cx))
@@ -3054,7 +3126,8 @@ impl Conversation {
                                             )
                                             .child(pill_label(self.settings.access.label()))
                                             .child(icon("chevron-down", 12.)),
-                                    ),
+                                    )
+                                    .children(self.remote_control_chip(cx)),
                             )
                             .child(self.action(has_value, window, cx)),
                     )

@@ -419,6 +419,14 @@ impl Shell {
                         d.child(icon("pin", 12.).text_color(content(0.45)))
                     })
                     .child(title)
+                    .children(session.remote_control().map(|state| {
+                        super::remote_control::remote_control_badge(
+                            "session-remote",
+                            id,
+                            state,
+                            12.,
+                        )
+                    }))
                     .when(!header, |d| {
                         d.child(
                             div()

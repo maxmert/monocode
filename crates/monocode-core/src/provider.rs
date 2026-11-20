@@ -50,6 +50,7 @@ pub fn forget_session(kind: Kind, provider_id: &str, account_id: &str, cwd: &Pat
     }
 }
 mod questions;
+pub mod remote_control;
 mod rewind;
 mod tasks;
 pub use rewind::{rewind_last_turn, supports_rewind, RewindError};
@@ -109,6 +110,11 @@ pub enum Event {
         model: Option<String>,
         model_settings: HashMap<String, String>,
     },
+    /// Claude Remote Control: the current link, or `None` once it is off.
+    RemoteControl(Option<remote_control::Link>),
+    RemoteControlFailed(String),
+    /// A prompt that the Claude app sent into this conversation.
+    RemotePrompt(String),
     Done,
 }
 
@@ -244,6 +250,56 @@ fn claude_turn_result(value: &Value) -> bool {
         && !(value["origin"]["kind"] == "task-notification" && value["num_turns"] == 0)
 }
 
+/// The `--effort` level Claude accepts for a composer effort, and whether
+/// the effort also asks for ultracode. `None` keeps Claude's own default.
+pub(crate) fn claude_effort<'a>(
+    model: Option<&str>,
+    effort: Option<&'a str>,
+) -> Option<(&'a str, bool)> {
+    let effort = effort.filter(|e| *e != "ultrathink")?;
+    Some(if effort == "ultracode" {
+        ("xhigh", true)
+    } else if effort == "xhigh"
+        && model.is_some_and(|m| {
+            matches!(
+                m,
+                "claude-opus-4-6"
+                    | "claude-sonnet-4-6"
+                    | "claude-opus-4-5"
+                    | "claude-haiku-4-5"
+                    | "claude-opus-4-1"
+                    | "claude-opus-4-0"
+                    | "claude-sonnet-4-0"
+                    | "claude-sonnet-4-5"
+            )
+        })
+    {
+        ("max", false)
+    } else if effort == "max" && model == Some("claude-sonnet-4-6") {
+        ("high", false)
+    } else {
+        (effort, false)
+    })
+}
+
+/// The model name Claude receives, with the 1M context suffix when chosen.
+pub(crate) fn claude_model(request: &Request) -> Option<String> {
+    let model = request.model.as_ref()?;
+    Some(
+        if request
+            .settings
+            .model_settings
+            .get("context")
+            .is_some_and(|value| value == "1m")
+            && !model.ends_with("[1m]")
+        {
+            format!("{model}[1m]")
+        } else {
+            model.clone()
+        },
+    )
+}
+
 fn write_json(out: &mut impl Write, value: Value) -> Result<(), String> {
     let mut frame = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
     frame.push(b'\n');
@@ -290,6 +346,9 @@ struct Protocol {
     visible_question: Option<String>,
     async_question_items: std::collections::HashSet<String>,
     async_answers: HashMap<String, (Value, String, Value, crate::agent::Question)>,
+    remote: remote_control::State,
+    /// This turn started in the Claude app; no prompt of this app runs.
+    remote_attached: bool,
 }
 impl Protocol {
     fn new(request: Request) -> Self {
@@ -329,6 +388,8 @@ impl Protocol {
             visible_question: None,
             async_question_items: Default::default(),
             async_answers: HashMap::new(),
+            remote: Default::default(),
+            remote_attached: false,
         }
     }
     fn text(&mut self, key: &str, text: &str, snapshot: bool, events: &mut Vec<Event>) {
@@ -391,6 +452,9 @@ impl Protocol {
             }
         }
         if self.request.kind == Kind::Claude {
+            if let Some(events) = self.remote_frame(&v, stdin)? {
+                return Ok(events);
+            }
             if v["type"] == "control_cancel_request" {
                 let id = v["request_id"].to_string();
                 let mut events = Vec::new();
@@ -406,9 +470,11 @@ impl Protocol {
                 }
                 return Ok(events);
             }
-            if v["type"] == "control_response"
-                || (v["type"] == "system"
-                    && matches!(v["subtype"].as_str(), Some("init" | "initialized")))
+            // A live setting switch holds the prompt until Claude confirms it.
+            if self.remote.live_pending.is_empty()
+                && (v["type"] == "control_response"
+                    || (v["type"] == "system"
+                        && matches!(v["subtype"].as_str(), Some("init" | "initialized"))))
             {
                 self.claude_prompt(stdin)?;
             }
@@ -781,7 +847,10 @@ impl Protocol {
                         self.claude_usage_limit =
                             crate::usage::Limit::from_claude_info(&v["rate_limit_info"]);
                     }
-                    "control_response" if v["response"]["request_id"] == "native-init" => {
+                    "control_response"
+                        if v["response"]["request_id"] == "native-init"
+                            && self.remote.live_pending.is_empty() =>
+                    {
                         self.claude_prompt(stdin)?;
                     }
                     "stream_event" => {
@@ -1372,39 +1441,38 @@ fn run_process(
     probe: bool,
     emit: impl FnMut(Vec<Event>) -> Result<(), String>,
 ) -> Result<Option<Value>, String> {
-    run_operation(request, cancel, controls, probe, false, false, emit)
+    run_operation(request, cancel, controls, probe, false, false, false, emit)
 }
 
-fn run_operation(
+/// Runs the turn that the Claude app started in a conversation with Remote
+/// Control. The process is the conversation's held process; no prompt is
+/// written, and the turn ends with Claude's result like any other turn.
+pub fn attach(
     request: Request,
     cancel: Arc<AtomicBool>,
-    controls: Option<mpsc::Receiver<Control>>,
+    controls: mpsc::Receiver<Control>,
+    emit: impl FnMut(Vec<Event>) -> Result<(), String>,
+) -> Result<(), String> {
+    run_operation(
+        request,
+        cancel,
+        Some(controls),
+        false,
+        false,
+        false,
+        true,
+        emit,
+    )
+    .map(|_| ())
+}
+
+/// The provider process for one request, before it starts.
+fn provider_command(
+    request: &Request,
     probe: bool,
-    compact: bool,
     command_probe: bool,
-    mut emit: impl FnMut(Vec<Event>) -> Result<(), String>,
-) -> Result<Option<Value>, String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Stopped".into());
-    }
-    if request.kind == Kind::OpenCode {
-        return opencode::run(request, cancel, controls, probe, compact, emit);
-    }
-    let claude_new_session = (request.kind == Kind::Claude
-        && request.provider_id.is_none()
-        && !request.settings.text_only)
-        .then(lifecycle::claude_session_id);
-    #[cfg(unix)]
-    if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
-        unsafe {
-            let mut signals = std::mem::zeroed();
-            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut signals);
-            eprintln!(
-                "provider-launch sigchld_blocked={}",
-                libc::sigismember(&signals, libc::SIGCHLD)
-            );
-        }
-    }
+    claude_new_session: Option<&String>,
+) -> Result<Command, String> {
     let mut command = Command::new(&request.binary);
     crate::scm::shell::apply_gui_env(&mut command);
     command.envs(&request.settings.environment);
@@ -1513,31 +1581,12 @@ fn run_operation(
             if settings.thinking == Some(true) {
                 config["alwaysThinkingEnabled"] = true.into();
             }
-            if let Some(effort) = settings.effort.as_deref().filter(|e| *e != "ultrathink") {
-                let effort = if effort == "ultracode" {
+            if let Some((effort, ultracode)) =
+                claude_effort(request.model.as_deref(), settings.effort.as_deref())
+            {
+                if ultracode {
                     config["ultracode"] = true.into();
-                    "xhigh"
-                } else if effort == "xhigh"
-                    && request.model.as_deref().is_some_and(|m| {
-                        matches!(
-                            m,
-                            "claude-opus-4-6"
-                                | "claude-sonnet-4-6"
-                                | "claude-opus-4-5"
-                                | "claude-haiku-4-5"
-                                | "claude-opus-4-1"
-                                | "claude-opus-4-0"
-                                | "claude-sonnet-4-0"
-                                | "claude-sonnet-4-5"
-                        )
-                    })
-                {
-                    "max"
-                } else if effort == "max" && request.model.as_deref() == Some("claude-sonnet-4-6") {
-                    "high"
-                } else {
-                    effort
-                };
+                }
                 command.args(["--effort", effort]);
             }
             command.args(["--settings", &config.to_string()]);
@@ -1546,25 +1595,15 @@ fn run_operation(
             }
             if let Some(id) = &request.provider_id {
                 command.args(["--resume", id]);
-            } else if let Some(id) = &claude_new_session {
+            } else if let Some(id) = claude_new_session {
                 command.args(["--session-id", id]);
             }
-            if let Some(model) = &request.model {
-                let model = if settings
-                    .model_settings
-                    .get("context")
-                    .is_some_and(|value| value == "1m")
-                    && !model.ends_with("[1m]")
-                {
-                    format!("{model}[1m]")
-                } else {
-                    model.clone()
-                };
+            if let Some(model) = claude_model(request) {
                 command.args(["--model", &model]);
             }
         }
-        kind if kind.is_pi() => pi::configure(&mut command, &request, probe || command_probe),
-        _ => acp::configure(&mut command, &request)?,
+        kind if kind.is_pi() => pi::configure(&mut command, request, probe || command_probe),
+        _ => acp::configure(&mut command, request)?,
     }
     command
         .current_dir(if request.kind == Kind::Antigravity {
@@ -1576,14 +1615,97 @@ fn run_operation(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     process::isolate(&mut command);
+    Ok(command)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_operation(
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    controls: Option<mpsc::Receiver<Control>>,
+    probe: bool,
+    compact: bool,
+    command_probe: bool,
+    // The Claude app started this turn; see `attach`.
+    attach: bool,
+    mut emit: impl FnMut(Vec<Event>) -> Result<(), String>,
+) -> Result<Option<Value>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Stopped".into());
+    }
+    if request.kind == Kind::OpenCode {
+        return opencode::run(request, cancel, controls, probe, compact, emit);
+    }
+    let claude_new_session = (request.kind == Kind::Claude
+        && request.provider_id.is_none()
+        && !request.settings.text_only)
+        .then(lifecycle::claude_session_id);
+    #[cfg(unix)]
+    if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
+        unsafe {
+            let mut signals = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut signals);
+            eprintln!(
+                "provider-launch sigchld_blocked={}",
+                libc::sigismember(&signals, libc::SIGCHLD)
+            );
+        }
+    }
+    let mut command =
+        provider_command(&request, probe, command_probe, claude_new_session.as_ref())?;
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
     let eligible = !probe && !command_probe && !request.settings.text_only;
-    let cached = eligible
+    let owner = process::owner();
+    // A conversation with Remote Control keeps its own process between turns.
+    let held = (eligible && request.kind == Kind::Claude)
+        .then(|| owner.and_then(remote_control::take_for_turn))
+        .flatten();
+    if attach && held.is_none() {
+        return Err("Remote Control is no longer active in this conversation.".into());
+    }
+    let mut live = None;
+    let mut remote_again = None;
+    let held = match held {
+        Some(held) if attach => Some(held),
+        Some(held) => match remote_control::live_switch(&held.protocol.request, &request) {
+            Some(requests) => {
+                live = Some(requests);
+                Some(held)
+            }
+            None => {
+                // Only a new process applies this change. It turns Remote
+                // Control on again, and the link changes.
+                remote_again = Some(held.protocol.remote.name.clone());
+                remote_control::release(held);
+                None
+            }
+        },
+        None => None,
+    };
+    let mut early = std::collections::VecDeque::new();
+    // A restart for Remote Control turns it on again in a new process only.
+    let cached = (eligible && held.is_none() && remote_again.is_none())
         .then(|| parked::take(&parked::key(&request)))
         .flatten();
-    let (mut wire, mut protocol, warm) = if let Some(cached) = cached {
+    let (mut wire, mut protocol, warm) = if let Some(mut held) = held {
+        let mut protocol = if attach {
+            // The process keeps the settings it runs with; the app's next
+            // turn switches them if they changed.
+            let mut protocol = Protocol::new(Request {
+                prompt: String::new(),
+                ..held.protocol.request.clone()
+            });
+            protocol.remote_attached = true;
+            protocol
+        } else {
+            Protocol::new(request)
+        };
+        protocol.remote = held.protocol.remote.carry();
+        early = std::mem::take(&mut held.buffer);
+        (held.wire, protocol, true)
+    } else if let Some(cached) = cached {
         let mut protocol = Protocol::new(request);
         protocol.acp = cached.protocol.acp;
         protocol.pi = cached.protocol.pi;
@@ -1614,7 +1736,14 @@ fn run_operation(
         protocol.probe = probe;
         protocol.compact = compact;
         protocol.command_probe = command_probe;
-        if warm {
+        if protocol.remote_attached {
+            // The Claude app's prompt already runs.
+            protocol.claude_prompt_sent = true;
+            protocol.follow_up_ready = true;
+        } else if let Some(requests) = live.take().filter(|requests| !requests.is_empty()) {
+            protocol.follow_up_ready = true;
+            protocol.request_live_switch(requests, &mut stdin)?;
+        } else if warm {
             if protocol.request.kind.is_acp() {
                 protocol.acp_resume_warm(&mut stdin)?;
             } else if protocol.request.kind.is_pi() {
@@ -1643,6 +1772,9 @@ fn run_operation(
                 &mut stdin,
                 json!({"type":"control_request","request_id":"native-init","request":{"subtype":"initialize"}}),
             )?;
+            if let Some(name) = remote_again.take() {
+                protocol.request_remote_control(true, name, &mut stdin)?;
+            }
         }
         let mut pending_bytes = 0;
         let mut last_emit = Instant::now();
@@ -1662,14 +1794,30 @@ fn run_operation(
             if !interrupted {
                 if let Some(controls) = &controls {
                     while let Ok(control) = controls.try_recv() {
-                        if let Decision::Steer(message) = control.decision {
-                            let id = message.id.clone();
-                            match protocol.steer(message, &mut stdin) {
-                                Ok(events) => pending.extend(events),
-                                Err(error) => pending.push(Event::FollowUpFailed { id, error }),
+                        match control.decision {
+                            Decision::Steer(message) => {
+                                let id = message.id.clone();
+                                match protocol.steer(message, &mut stdin) {
+                                    Ok(events) => pending.extend(events),
+                                    Err(error) => pending.push(Event::FollowUpFailed { id, error }),
+                                }
                             }
-                        } else {
-                            protocol.respond(control, &mut stdin)?;
+                            Decision::RemoteControl { enabled, name } => {
+                                if protocol.request.kind == Kind::Claude && owner.is_some() {
+                                    protocol.request_remote_control(enabled, name, &mut stdin)?;
+                                } else {
+                                    pending.push(Event::RemoteControlFailed(
+                                        "Remote Control works only with Claude.".into(),
+                                    ));
+                                }
+                            }
+                            decision => protocol.respond(
+                                Control {
+                                    id: control.id,
+                                    decision,
+                                },
+                                &mut stdin,
+                            )?,
                         }
                     }
                 }
@@ -1690,7 +1838,11 @@ fn run_operation(
             if protocol.request.settings.text_only && started.elapsed() >= Duration::from_secs(45) {
                 return Err("Background text request timed out".into());
             }
-            match rx.recv_timeout(TICK) {
+            let next = match early.pop_front() {
+                Some(line) => Ok(Ok(line)),
+                None => rx.recv_timeout(TICK),
+            };
+            match next {
                 Ok(Ok(line)) => {
                     let value: Value = match serde_json::from_slice(&line) {
                         Ok(value) => value,
@@ -1858,10 +2010,23 @@ fn run_operation(
             pending.push(Event::UsageLimited(limit));
         }
     }
+    // Remote Control keeps the process open after the turn, also after Stop.
+    let remote = eligible && protocol.request.kind == Kind::Claude && protocol.remote.active();
+    let hold = remote
+        && owner.is_some()
+        && (result.is_ok() || cancel.load(Ordering::Relaxed))
+        && matches!(wire.child.try_wait(), Ok(None));
+    if remote && !hold {
+        pending.push(Event::RemoteControl(None));
+    }
     if !pending.is_empty() {
         let _ = emit(std::mem::take(&mut pending));
     }
-    if eligible
+    if let (true, Some(session)) = (hold, owner) {
+        // Only a stopped prompt has a result still to come.
+        let muted = cancel.load(Ordering::Relaxed) && !protocol.done && protocol.claude_prompt_sent;
+        remote_control::put(session, wire, protocol, muted);
+    } else if eligible
         && cancel.load(Ordering::Relaxed)
         && !protocol.done
         && protocol.request.kind != Kind::Antigravity

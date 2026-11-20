@@ -9,6 +9,7 @@ mod management;
 mod model;
 mod notification_preferences;
 mod pages;
+pub(crate) use pages::{Qr, qr, qr_canvas};
 mod palettes;
 mod preferences;
 mod skill_document;

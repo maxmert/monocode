@@ -30,6 +30,11 @@ Command discovery before the first turn is incomplete outside Pi/omp.
 Provider permissions depend on the CLI: Cursor's default policy did not request
 approval for every edit. Native Supervised mode does not add that guarantee.
 
+[Claude Remote Control](remote-control.md) uses a control request that is not
+in Claude's public documentation. It was checked live with Claude CLI 2.1.328
+(Nov 19): turning it on, a turn from the Claude app, a live model switch and
+turning it off. The full native flow still needs a live check.
+
 ## Application work
 
 | Area | Remaining verification or work |

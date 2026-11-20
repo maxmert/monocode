@@ -68,13 +68,13 @@ pub(in crate::settings) struct MobileState {
 
 /// A QR code's modules, row by row, without the quiet zone.
 #[derive(Debug, PartialEq)]
-pub(super) struct Qr {
+pub(crate) struct Qr {
     width: usize,
     dark: Vec<bool>,
 }
 
 /// The QR code phones scan; low error correction keeps the modules large.
-pub(super) fn qr(text: &str) -> Option<Qr> {
+pub(crate) fn qr(text: &str) -> Option<Qr> {
     let code =
         qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L).ok()?;
     Some(Qr {
@@ -1159,7 +1159,7 @@ fn expired_qr_blur() -> impl IntoElement {
 
 /// Dark modules on white with the same two-module quiet zone as React's
 /// QRCode.toDataURL. All edges land on device pixels so cameras see crisp ink.
-fn qr_canvas(qr: Arc<Qr>) -> impl IntoElement {
+pub(crate) fn qr_canvas(qr: Arc<Qr>) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {

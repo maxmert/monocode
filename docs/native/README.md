@@ -22,6 +22,9 @@ For interactive visuals, use `/visualize` in an idle local desktop conversation
 or ask a Mono directly. See [session visuals](visuals.md) and the
 [preview release notes](preview-release-notes.md).
 
+To continue a Claude conversation from the Claude app on your phone, type `/rc`
+in the composer. See [Claude Remote Control](remote-control.md).
+
 ## Monos
 
 A Mono's **Overview** tab brings together its current activity, a contribution

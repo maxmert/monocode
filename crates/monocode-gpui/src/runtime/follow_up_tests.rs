@@ -77,6 +77,7 @@ for line in sys.stdin:
         run_turn_using(
             TurnInput {
                 summary,
+                attach: false,
                 prompt: "Start working".into(),
                 settings: Settings {
                     text_only: true,

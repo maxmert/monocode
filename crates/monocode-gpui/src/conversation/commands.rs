@@ -24,6 +24,21 @@ impl Conversation {
             self.visualize_command(&text, request, cx);
             return true;
         }
+        if let Some(argument) = monocode_core::composer::consume_command(&text, "remote-control")
+            .or_else(|| monocode_core::composer::consume_command(&text, "rc"))
+        {
+            if self.input.read(cx).is_composing() {
+                return true;
+            }
+            let argument = argument.to_owned();
+            self.input.update(cx, |input, cx| {
+                input.take(cx);
+            });
+            self.completion
+                .update(cx, |completion, cx| completion.dismiss(cx));
+            self.remote_control_command(&argument, cx);
+            return true;
+        }
         if let Some(question) = monocode_core::composer::consume_command(&text, "btw") {
             let question = question.trim().to_owned();
             self.open_btw(question, false, cx);

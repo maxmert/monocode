@@ -52,6 +52,7 @@ impl Choice {
             Some("stage") => (GitAction::Stage.icon(), 0xbbf7d0, 0x15803d),
             Some("commit") => (GitAction::Commit.icon(), 0xfed7aa, 0xc2410c),
             Some("visualize") => return ("command-visualize", accent_color()),
+            Some("remote-control") => ("smart-phone", 0x5ee9b5, 0x047857),
             _ => {
                 return (
                     if self.insertion.starts_with("@note/") {
@@ -705,11 +706,20 @@ impl Completion {
                     "Visualize",
                     "Create an inline visual of this topic or a specific request",
                 ),
+                (
+                    "remote-control",
+                    "Remote Control",
+                    "Continue this conversation from the Claude app (/rc)",
+                ),
             ]
             .into_iter()
             .enumerate()
             {
                 if matches!(id, "stage" | "commit") && self.has_user_command(id) {
+                    continue;
+                }
+                if id == "remote-control" && self.provider != monocode_core::provider::Kind::Claude
+                {
                     continue;
                 }
                 if id == "btw"
@@ -738,7 +748,12 @@ impl Completion {
                             builtin: Some(id),
                             mode: (!matches!(
                                 id,
-                                "compact" | "btw" | "stage" | "commit" | "visualize"
+                                "compact"
+                                    | "btw"
+                                    | "stage"
+                                    | "commit"
+                                    | "visualize"
+                                    | "remote-control"
                             ))
                             .then_some(id),
                             file: false,
@@ -798,6 +813,8 @@ impl Completion {
                         | "add-to-folder"
                         | "draft"
                         | "btw"
+                        | "remote-control"
+                        | "rc"
                         | "mono"
                         | "monocode"
                 ) {

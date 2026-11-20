@@ -50,10 +50,13 @@ impl Protocol {
         } else {
             self.request.prompt.clone()
         };
+        let content = self.request.claude_content(&prompt)?;
+        // Remote Control tells this app's prompts from the Claude app's by uuid.
+        let uuid = super::remote_control::prompt_uuid(self);
         write_json(
             stdin,
-            json!({"type":"user","session_id":"","parent_tool_use_id":null,
-                "message":{"role":"user","content":self.request.claude_content(&prompt)?}}),
+            json!({"type":"user","session_id":"","parent_tool_use_id":null,"uuid":uuid,
+                "message":{"role":"user","content":content}}),
         )?;
         self.claude_prompt_sent = true;
         self.follow_up_ready = true;

@@ -37,6 +37,7 @@ fn update(status: impl Into<String>, finished: bool) -> Update {
         questions_resolved: vec![],
         handoff: None,
         status: status.into(),
+        remote_control: vec![],
         finished,
     }
 }
@@ -761,7 +762,7 @@ pub(crate) fn run_with_client(
                         next["type"] = json!("answer");
                         next["reply"] = reply(question, answers);
                     }
-                    Decision::KeepOpen => continue,
+                    Decision::KeepOpen | Decision::RemoteControl { .. } => continue,
                     Decision::Steer(_) => {
                         return Err("Steering is not supported by this remote host".into());
                     }
