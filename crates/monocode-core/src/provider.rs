@@ -98,7 +98,8 @@ pub enum Event {
     Reasoning(String),
     Tool(ToolCall),
     Status(String),
-    /// What the turn still waits on after the provider yielded; empty clears it.
+    /// The commands and subagents that run in the background now, while the
+    /// provider works or after it yielded; empty clears them.
     Background(Vec<BackgroundTask>),
     UsageLimited(crate::usage::Limit),
     Interjection {
@@ -118,7 +119,8 @@ pub enum Event {
     Done,
 }
 
-/// A command or subagent left running after the provider yielded its answer.
+/// A command or subagent that runs in the background: the provider marked it
+/// so, or it still ran when the provider yielded its answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackgroundTask {
     pub id: String,
@@ -126,6 +128,8 @@ pub struct BackgroundTask {
     pub agent: bool,
     /// The shell command behind a backgrounded Bash call, when known.
     pub command: Option<String>,
+    /// The tool call that started it, as the transcript keeps it.
+    pub tool_use_id: Option<String>,
     /// Unix milliseconds.
     pub started_at: u64,
 }

@@ -14,7 +14,10 @@ pub(super) struct Activities {
     pub(super) claude_pending: std::collections::HashSet<String>,
     /// Every running Claude task in start order, as claude.ts's backgroundTasks.
     pub(super) claude_tasks: Vec<BackgroundTask>,
-    /// What the UI was last told the yielded turn is waiting on.
+    /// The running tasks that are background work: Claude marked them so,
+    /// or they still ran when Claude finished its answer.
+    pub(super) background_ids: std::collections::HashSet<String>,
+    /// What the UI was last told runs in the background.
     pub(super) published: Vec<BackgroundTask>,
 }
 fn text(value: &Value) -> Option<&str> {
@@ -592,6 +595,7 @@ impl Protocol {
                         .into(),
                     agent: is_agent_task(value["task_type"].as_str()),
                     command,
+                    tool_use_id: text(&value["tool_use_id"]).map(str::to_owned),
                     started_at: crate::time::now_ms(),
                 });
             }
@@ -638,18 +642,35 @@ impl Protocol {
                         .into(),
                     agent: is_agent_task(row["task_type"].as_str()),
                     command: None,
+                    tool_use_id: text(&row["tool_use_id"]).map(str::to_owned),
                     started_at: crate::time::now_ms(),
                 });
             }
         }
     }
-    /// Once Claude has yielded, tell the UI which tasks the turn still waits
-    /// on, and clear the list when Claude picks the thread back up.
+    /// Tells the UI which tasks run in the background. A task is background
+    /// work once Claude marks it so, or once Claude finishes its answer while
+    /// it still runs. It stays in the list until it ends, also while Claude
+    /// works on a new message. A subagent that Claude waits for is not.
     pub(super) fn sync_background(&mut self, events: &mut Vec<Event>) {
-        let waiting = if self.claude_result_seen && !self.done {
-            self.activities.claude_tasks.clone()
-        } else {
+        let activities = &mut self.activities;
+        for task in &activities.claude_tasks {
+            if self.claude_result_seen || activities.claude_background.contains_key(&task.id) {
+                activities.background_ids.insert(task.id.clone());
+            }
+        }
+        let tasks = &activities.claude_tasks;
+        activities
+            .background_ids
+            .retain(|id| tasks.iter().any(|task| &task.id == id));
+        let waiting = if self.done {
             Vec::new()
+        } else {
+            tasks
+                .iter()
+                .filter(|task| activities.background_ids.contains(&task.id))
+                .cloned()
+                .collect()
         };
         if waiting != self.activities.published {
             self.activities.published = waiting.clone();
@@ -969,7 +990,7 @@ mod tests {
         assert!(orphan.is_empty());
     }
     #[test]
-    fn claude_background_tasks_show_once_the_answer_yields_and_clear_as_they_finish() {
+    fn claude_background_tasks_show_while_they_run_and_clear_as_they_finish() {
         let mut p = protocol(Kind::Claude);
         let tick = |p: &mut Protocol| {
             p.lifecycle_tick(Instant::now(), &mut Vec::new())
@@ -980,30 +1001,41 @@ mod tests {
                     _ => None,
                 })
         };
+        let ids = |tasks: &[BackgroundTask]| tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
         p.frame(json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"dev-call","name":"Bash","input":{"command":"npm run dev","run_in_background":true}}]}}), &mut Vec::new()).unwrap();
         p.frame(json!({"type":"system","subtype":"task_started","task_id":"dev","tool_use_id":"dev-call","description":"Start dev server","task_type":"local_bash","is_backgrounded":true}), &mut Vec::new()).unwrap();
-        p.frame(json!({"type":"system","subtype":"task_started","task_id":"review","description":"Review","task_type":"local_agent"}), &mut Vec::new()).unwrap();
-        // Work the agent is still doing in the foreground is not background.
-        assert_eq!(tick(&mut p), None);
+        p.frame(json!({"type":"system","subtype":"task_started","task_id":"review","tool_use_id":"review-call","description":"Review","task_type":"local_agent"}), &mut Vec::new()).unwrap();
+        // A backgrounded command shows at once; a subagent that Claude still
+        // waits for is not background work.
+        let tasks = tick(&mut p).unwrap();
+        assert_eq!(ids(&tasks), ["dev"]);
+        assert_eq!(tasks[0].description, "Start dev server");
+        assert_eq!(tasks[0].command.as_deref(), Some("npm run dev"));
+        assert_eq!(tasks[0].tool_use_id.as_deref(), Some("dev-call"));
 
+        // Claude answers while the subagent still runs: it is background now.
         p.frame(
             json!({"type":"result","result":"Started it."}),
             &mut Vec::new(),
         )
         .unwrap();
         let tasks = tick(&mut p).unwrap();
-        assert_eq!(tasks.len(), 2);
-        assert_eq!(tasks[0].description, "Start dev server");
-        assert_eq!(tasks[0].command.as_deref(), Some("npm run dev"));
+        assert_eq!(ids(&tasks), ["dev", "review"]);
         assert!(!tasks[0].agent && tasks[1].agent);
         assert_eq!(tick(&mut p), None, "an unchanged list is not sent again");
 
+        // The user sends a message and Claude works on it: the background
+        // tasks still run, so the list stays.
+        p.frame(
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Looking."}]}}),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(tick(&mut p), None, "the list stays while Claude works");
+        assert_eq!(ids(&p.activities.published), ["dev", "review"]);
+
         p.frame(json!({"type":"system","subtype":"task_updated","task_id":"review","patch":{"status":"completed"}}), &mut Vec::new()).unwrap();
-        let tasks = tick(&mut p).unwrap();
-        assert_eq!(
-            tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            ["dev"]
-        );
+        assert_eq!(ids(&tick(&mut p).unwrap()), ["dev"]);
 
         p.frame(
             json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),

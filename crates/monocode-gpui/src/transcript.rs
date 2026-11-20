@@ -885,6 +885,50 @@ impl TranscriptView {
         }
         cx.notify();
     }
+    /// The tool call with `id`, as the transcript has it now: a background
+    /// task's command and output, or its subagent's steps.
+    pub(crate) fn tool_call(&self, id: &str) -> Option<ToolCall> {
+        self.source
+            .iter()
+            .rev()
+            .filter(|row| row.role == "tool" && row.text.contains(id))
+            .filter_map(|row| serde_json::from_str::<ToolCall>(&row.text).ok())
+            .find(|call| call.id == id)
+    }
+    /// Opens the work around tool call `id` and scrolls to it.
+    pub(crate) fn reveal_tool(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(row) = self.source.iter().rposition(|row| {
+            row.role == "tool"
+                && row.text.contains(id)
+                && serde_json::from_str::<ToolCall>(&row.text).is_ok_and(|call| call.id == id)
+        }) else {
+            return;
+        };
+        let Some(message) = self.messages.iter().rev().find(|m| m.start <= row) else {
+            return;
+        };
+        let (start, turn) = (message.start, message.turn);
+        self.work_folds.insert(turn, true);
+        for message in &self.messages {
+            if message.turn == turn {
+                self.phases.insert(message.start, true);
+            }
+        }
+        self.list.pause_following_tail();
+        self.rebuild(0, cx);
+        let item_ix = self
+            .rows
+            .iter()
+            .position(|r| matches!(&r.body, Body::Tool { call, .. } if call.id == id))
+            .or_else(|| self.rows.iter().position(|r| r.key.0 == start));
+        if let Some(item_ix) = item_ix {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
     /// The rows of the store's window, numbered as the store numbers them.
     /// Older pages above it are read-only and never part of a save.
     pub(crate) fn source_rows(&self) -> &[Row] {
