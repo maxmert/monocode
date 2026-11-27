@@ -1,5 +1,5 @@
 //! Delegating: the mascot hands work to little helpers.
-use super::{Act, bounce, ease, hop, idle, lerp, pop, span, wave};
+use super::{Act, blinking, bounce, ease, ease_in, hop, idle, lerp, pop, span, wave};
 use crate::mascot3d::kit::{Axis, Ink, Kit, Prop};
 use crate::mascot3d::props::{
     BIT, CHECK, CRATE, ENVELOPE, EXCLAIM, GLOW_BIT, NOTE, PENCIL, PLANE, PUFF, SPARK,
@@ -59,6 +59,11 @@ pub(crate) const ACTS: &[Act] = &[
         length: 6.,
         play: chart,
     },
+    Act {
+        name: "courier",
+        length: 3.,
+        play: courier,
+    },
 ];
 
 /// `start`, then each move in turn: to `x` between `from` and `to`.
@@ -90,6 +95,57 @@ fn helper(x: f64, y: f64, z: f64, yaw: f64, step: bool) -> Item {
 /// The height of a walking helper's bounce and its step, at `t`.
 fn stride(t: f64) -> (f64, bool) {
     (-bounce(t, 1. / 3.) * 1.5, (t * 6.) as i32 % 2 == 0)
+}
+
+/// It hops along with a parcel on its head, to deliver it. On the composer
+/// it really hops along (see [`Scene::pace`]).
+fn courier(t: f64, f: &Figure) -> Scene {
+    /// How fast it goes, in pixels a second: 20 a hop.
+    const PACE: f64 = 40.;
+    const HOP: f64 = 0.5;
+    let local = t % HOP;
+    let (lift, squash) = hop(local / HOP);
+    // It moves only in the air. The stage moves it at a steady pace, so
+    // the pose holds it back on the ground and makes up for it in the air;
+    // each hop ends where the next one starts.
+    let air = ease(span(local / HOP, 0.2, 0.8));
+    let mut pose = idle(t);
+    pose.x = PACE * HOP * air - PACE * local;
+    pose.y = -lift * 6.;
+    pose.squash += squash;
+    pose.yaw = 0.8;
+    pose.roll = 0.08 * lift;
+    pose.talk = lift > 0.2;
+    pose.eyes = if lift > 0.5 {
+        Eyes::Happy
+    } else if blinking(t, 3., 2.3) {
+        Eyes::Blink
+    } else {
+        Eyes::look(1., 0.)
+    };
+    // The parcel sits on its head, which a squash lowers.
+    let top = f.top * (1. - pose.squash);
+    let mut scene = Scene::new(pose).with(
+        place(&CRATE)
+            .at(0., top + 0.5, 0.)
+            .size(0.55)
+            .roll(-0.1 * lift)
+            .held(),
+    );
+    scene.pace = PACE;
+    // A little dust where it lands, which stays there as it hops on.
+    let since = (t - 0.8 * HOP).rem_euclid(HOP);
+    let v = since / 0.4;
+    if v < 1. {
+        let landed = PACE * HOP * 0.2;
+        scene = scene.with(
+            place(&PUFF)
+                .at(landed - 4. - PACE * since, -1.5 - 2. * v, 3.)
+                .size((0.6 + 0.5 * v) * (1. - ease_in(v)))
+                .tint(0xd8c9b0),
+        );
+    }
+    scene
 }
 
 /// It squeezes, and little helpers pop out of it and walk off each way.

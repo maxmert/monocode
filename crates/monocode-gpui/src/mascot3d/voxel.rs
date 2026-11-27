@@ -4,6 +4,9 @@
 //! An eye is a cube with a dark front, flush with the face, as in 2D. Other
 //! holes inside the figure (a mouth, a nose) become sockets one cube deep
 //! with a dark floor.
+//!
+//! The dino's sprite is a side view, so [`dino`] builds it by hand: in 3D
+//! it faces the viewer as the others do.
 use super::decal::Pin;
 use crate::monos::sprite::{self as art, Sprite};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -105,12 +108,13 @@ pub(crate) struct Eye {
     pub column: usize,
 }
 
-/// A spot painted on the front (the mushroom's cap).
+/// A spot painted on the front: the mushroom's cap, the dino's nostrils.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spot {
     pub pin: Pin,
     pub size: (usize, usize),
     pub column: usize,
+    pub material: u8,
 }
 
 /// One sprite frame, built.
@@ -140,8 +144,14 @@ fn center(x: usize, y: usize, layer: i32) -> [f64; 3] {
 
 impl Model {
     pub(crate) fn build(sprite: &Sprite) -> Self {
-        let rest = shape(sprite, &sprite.rest, &sprite.eyes[0], 0.);
-        let talk = shape(sprite, &sprite.talk, &sprite.eyes[1], 1.);
+        let (rest, talk) = if sprite.name == "dino" {
+            (dino(false), dino(true))
+        } else {
+            (
+                shape(sprite, &sprite.rest, &sprite.eyes[0], 0.),
+                shape(sprite, &sprite.talk, &sprite.eyes[1], 1.),
+            )
+        };
         Self {
             name: sprite.name.clone(),
             rest,
@@ -212,47 +222,11 @@ fn shape(sprite: &Sprite, rows: &[String], eyes: &[[u32; 2]], spot_shift: f32) -
                 fronts.insert((x, y, front), SOCKET);
             } else if is_eye(x, y) {
                 fronts.insert((x, y, front), PUPIL);
-                let [cx, cy, cz] = center(x as usize, y as usize, front);
-                let face = cz + CUBE / 2.;
-                shape.eyes.push(Eye {
-                    pupil: Pin {
-                        at: [cx, cy, face],
-                        normal: [0., 0., 1.],
-                    },
-                    // The lid sits just in front of the eye.
-                    lid: Pin {
-                        at: [cx, cy, face + 0.3],
-                        normal: [0., 0., 1.],
-                    },
-                    skin: material,
-                    column: x as usize,
-                });
+                shape.eyes.push(eye(x, y, front));
             }
         }
     }
-    let occupied: HashSet<(i32, i32, i32)> = cubes.iter().map(|(at, _)| *at).collect();
-    for &((x, y, layer), material) in &cubes {
-        let faces = Dir::ALL
-            .into_iter()
-            .filter(|dir| {
-                let (dx, dy, dz) = dir.step();
-                !occupied.contains(&(x + dx, y + dy, layer + dz))
-            })
-            .map(|dir| Face {
-                dir,
-                material: match dir {
-                    Dir::Up => material + 1,
-                    Dir::Front => fronts.get(&(x, y, layer)).copied().unwrap_or(material),
-                    _ => material,
-                },
-            })
-            .collect();
-        shape.cubes.push(Cube {
-            center: center(x as usize, y as usize, layer),
-            column: x as usize,
-            faces,
-        });
-    }
+    shape.cubes = assemble(&cubes, &fronts);
     if sprite.name == "mushroom" {
         for (sx, sy, w, h) in art::MUSHROOM_SPOTS {
             let (cx, cy) = (sx + w / 2., sy + spot_shift + h / 2.);
@@ -271,8 +245,134 @@ fn shape(sprite: &Sprite, rows: &[String], eyes: &[[u32; 2]], spot_shift: f32) -
                     ((h as f64 * CUBE).round() as usize).max(1),
                 ),
                 column: column as usize,
+                material: SPOT,
             });
         }
+    }
+    shape
+}
+
+/// The eye whose cube is sprite pixel (x, y) at depth `layer`: the pupil on
+/// the cube's front, and the lid just in front of it.
+fn eye(x: i32, y: i32, layer: i32) -> Eye {
+    let [cx, cy, cz] = center(x as usize, y as usize, layer);
+    let face = cz + CUBE / 2.;
+    Eye {
+        pupil: Pin {
+            at: [cx, cy, face],
+            normal: [0., 0., 1.],
+        },
+        lid: Pin {
+            at: [cx, cy, face + 0.3],
+            normal: [0., 0., 1.],
+        },
+        skin: PAINTED,
+        column: x as usize,
+    }
+}
+
+/// The cubes at `cubes` (sprite x, y and depth, with a material), each with
+/// the faces that show. A front in `fronts` takes that material instead.
+fn assemble(cubes: &[((i32, i32, i32), u8)], fronts: &HashMap<(i32, i32, i32), u8>) -> Vec<Cube> {
+    let occupied: HashSet<(i32, i32, i32)> = cubes.iter().map(|(at, _)| *at).collect();
+    cubes
+        .iter()
+        .map(|&((x, y, layer), material)| {
+            let faces = Dir::ALL
+                .into_iter()
+                .filter(|dir| {
+                    let (dx, dy, dz) = dir.step();
+                    !occupied.contains(&(x + dx, y + dy, layer + dz))
+                })
+                .map(|dir| Face {
+                    dir,
+                    material: match dir {
+                        Dir::Up => material + 1,
+                        Dir::Front => fronts.get(&(x, y, layer)).copied().unwrap_or(material),
+                        _ => material,
+                    },
+                })
+                .collect();
+            Cube {
+                center: center(x as usize, y as usize, layer),
+                column: x as usize,
+                faces,
+            }
+        })
+        .collect()
+}
+
+/// The dino in 3D. Its sprite is a side view: the snout to the right, one
+/// eye, the tail to the left. Pushed into depth, that is a flat profile
+/// with one eye on its front. So this builds the dino by hand, to face the
+/// viewer as the other mascots do: a wide head with an eye at each side, a
+/// snout that juts out under them, little arms, two legs, and the tail
+/// behind. From the side it shows the sprite's outline: the head and snout
+/// forward and up, the tail back and low. The talk frame opens the mouth
+/// and takes a step, one leg forward and one back.
+///
+/// Cells are sprite pixels (x from the left, y from the top) and depth
+/// layers (z toward the viewer). The eyes are on layer 1, as on the other
+/// mascots, so the props that sit on a face fit it.
+fn dino(talk: bool) -> Shape {
+    let mut cubes: Vec<((i32, i32, i32), u8)> = Vec::new();
+    let mut block = |from: [i32; 3], to: [i32; 3]| {
+        for y in from[1]..=to[1] {
+            for x in from[0]..=to[0] {
+                for z in from[2]..=to[2] {
+                    if !cubes.iter().any(|(at, _)| *at == (x, y, z)) {
+                        cubes.push(((x, y, z), PAINTED));
+                    }
+                }
+            }
+        }
+    };
+    // The head, with a rounded top, over the front of the body.
+    block([2, 0, -1], [5, 0, 1]);
+    block([1, 1, -1], [6, 2, 1]);
+    // The snout juts out two cubes under the eyes.
+    block([2, 2, 2], [5, 3, 3]);
+    // The neck, then the body, which sits back from the head.
+    block([2, 3, -1], [5, 3, 1]);
+    block([1, 3, -3], [6, 5, 0]);
+    // Two little arms reach forward.
+    block([0, 4, 0], [0, 4, 1]);
+    block([7, 4, 0], [7, 4, 1]);
+    // The tail, low and thinner toward its tip.
+    block([3, 4, -4], [4, 5, -4]);
+    block([3, 5, -5], [4, 5, -5]);
+    // The legs, side by side, or a step: the left leg forward and the right
+    // one back. A foot's toes point forward.
+    let step = if talk { 1 } else { 0 };
+    for (x, z) in [(1, step), (5, -step)] {
+        block([x, 6, z - 2], [x + 1, 6, z - 1]);
+        block([x, 7, z - 2], [x + 1, 7, z]);
+    }
+    let mut fronts = HashMap::new();
+    let mut shape = Shape::default();
+    for (x, y) in [(2, 1), (5, 1)] {
+        fronts.insert((x, y, 1), PUPIL);
+        shape.eyes.push(eye(x, y, 1));
+    }
+    // The open mouth: a dark gap across the snout's lower half.
+    if talk {
+        for x in 2..=5 {
+            fronts.insert((x, 3, 3), SOCKET);
+        }
+    }
+    shape.cubes = assemble(&cubes, &fronts);
+    // Two nostrils on the snout's tip.
+    let [_, y, z] = center(0, 2, 3);
+    for x in [-2.5, 2.5] {
+        shape.spots.push(Spot {
+            pin: Pin {
+                at: [x, y - 0.5, z + CUBE / 2.],
+                normal: [0., 0., 1.],
+            },
+            size: (1, 1),
+            column: if x < 0. { 3 } else { 4 },
+            material: SOCKET,
+        });
     }
     shape
 }

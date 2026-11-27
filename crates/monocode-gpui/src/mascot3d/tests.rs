@@ -19,21 +19,60 @@ fn on_border(frame: &Frame) -> Option<(usize, usize)> {
 fn every_mascot_is_built_with_its_eyes() {
     for sprite in art::sprites() {
         let model = model(&sprite.name);
-        assert_eq!(
-            model.rest.eyes.len(),
-            sprite.eyes[0].len(),
-            "{} at rest",
-            sprite.name
-        );
-        assert_eq!(
-            model.talk.eyes.len(),
-            sprite.eyes[1].len(),
-            "{} talking",
-            sprite.name
-        );
+        // The dino's sprite is a side view with one eye; in 3D it faces
+        // the viewer with two.
+        let eyes = |frame: usize| {
+            if sprite.name == "dino" {
+                2
+            } else {
+                sprite.eyes[frame].len()
+            }
+        };
+        assert_eq!(model.rest.eyes.len(), eyes(0), "{} at rest", sprite.name);
+        assert_eq!(model.talk.eyes.len(), eyes(1), "{} talking", sprite.name);
         assert!(!model.rest.cubes.is_empty() && !model.talk.cubes.is_empty());
     }
     assert_eq!(model("mushroom").rest.spots.len(), 3);
+}
+
+#[test]
+fn the_dino_faces_the_viewer_and_shows_its_sprite_from_the_side() {
+    let dino = model("dino");
+    // Two eyes on the front of its face, one on each side.
+    let eyes: Vec<[f64; 3]> = dino.rest.eyes.iter().map(|eye| eye.pupil.at).collect();
+    assert!(eyes.iter().all(|at| at[2] == figure("dino").front));
+    assert!(eyes[0][0] < 0. && eyes[1][0] > 0., "{eyes:?}");
+    // From the side: the snout reaches forward, the tail back, as in the
+    // sprite, where the snout is on the right and the tail on the left.
+    let reach = |rows: std::ops::RangeInclusive<f64>| {
+        let depths = dino
+            .rest
+            .cubes
+            .iter()
+            .filter(|c| rows.contains(&(c.center[1] / CUBE + 7.5)))
+            .map(|c| c.center[2] / CUBE);
+        let (back, front) = depths.fold((0f64, 0f64), |(b, f), z| (b.min(z), f.max(z)));
+        (back, front)
+    };
+    let (_, snout) = reach(2.0..=3.);
+    let (tail, _) = reach(4.0..=5.);
+    let (_, body) = reach(4.0..=5.);
+    assert!(snout > body, "the snout juts out past the body");
+    assert!(tail <= -3., "the tail reaches back");
+    // The talk frame takes a step: one foot forward, the other back.
+    let feet = |shape: &Shape| {
+        let front = |left: bool| {
+            shape
+                .cubes
+                .iter()
+                .filter(|c| c.center[1] / CUBE + 7.5 == 7. && (c.center[0] < 0.) == left)
+                .map(|c| c.center[2])
+                .fold(f64::MIN, f64::max)
+        };
+        front(true) - front(false)
+    };
+    assert_eq!(feet(&dino.rest), 0.);
+    assert!(feet(&dino.talk) > 0., "the left foot steps forward");
 }
 
 #[test]
@@ -87,7 +126,7 @@ fn a_mascot_stays_on_the_stage_in_every_pose() {
 #[test]
 fn every_act_loops_without_a_seam_and_stays_on_the_stage() {
     let names = names();
-    for state in State::ALL {
+    for (s, state) in State::ALL.into_iter().enumerate() {
         assert!(
             state.acts().len() >= 10,
             "{} has too few acts",
@@ -100,7 +139,8 @@ fn every_act_loops_without_a_seam_and_stays_on_the_stage() {
                 "{what} lasts {} s",
                 act.length
             );
-            let name = names[i % names.len()];
+            // Each mascot plays one act of every state.
+            let name = names[(i + s) % names.len()];
             let figure = figure(name);
             let at = |t: f64| render_scene(name, &(act.play)(t, &figure), 0xef8c39);
             // The end of the loop is its start again.

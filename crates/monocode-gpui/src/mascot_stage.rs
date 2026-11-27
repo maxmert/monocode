@@ -1,6 +1,14 @@
-//! The mascot stage: the project's mascot stands on the right end of the
-//! composer's top edge and acts out what the running turn does, in 3D (see
-//! [`crate::mascot3d`]). It stands in its place; it does not run.
+//! The mascot stage: the project's mascot stands on the composer's top edge
+//! and acts out what the running turn does, in 3D (see [`crate::mascot3d`]).
+//! It starts at the right end.
+//!
+//! An act that travels (it jogs, it rides a train or a skateboard) really
+//! moves the mascot along the edge: the stage picks a side with room, and
+//! the mascot goes there at the act's pace. The act shows only the gait; no
+//! ground runs by under it. An act that goes right plays in a mirror to go
+//! left. When the
+//! mascot gets there, or when another act takes over, it stops and stays at
+//! that spot until the next trip. Without room, the act plays in place.
 //!
 //! While a turn runs, the stage plays an act of the turn's state: a running
 //! tool call reads, searches, edits, runs, browses, delegates or compacts;
@@ -16,14 +24,18 @@
 //! One stage pixel is half a window pixel: one device pixel on a Retina
 //! screen, so the 3D art shows without a scale.
 //!
-//! The stage is its own view, mounted cached: the shared clock redraws only
-//! the stage. It has no hitbox, so the transcript under it keeps its clicks.
+//! The stage is its own view, mounted cached and as wide as the composer:
+//! the shared clock redraws only the stage, which moves the mascot's frame
+//! inside itself. It has no hitbox, so the transcript under it keeps its
+//! clicks.
 use crate::mascot3d::{self, Scene, acts::State};
 use gpui::{
     Bounds, Context, Hsla, Pixels, Render, Window, canvas, div, point, prelude::*, px, size,
 };
 use monocode_core::tool::ToolCall;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// An act of one state plays whole loops for at least this long, in seconds.
 const HOLD: f64 = 8.;
@@ -39,8 +51,17 @@ const BLEND: f64 = 0.4;
 const SPEED: f64 = 1.5;
 /// Stage pixels to window pixels.
 const CELL: f32 = 0.5;
-/// The stage's space from the composer's right end, in window pixels.
+/// The space between the mascot's frame and either end of the composer, in
+/// window pixels. At home, the frame is this far from the right end.
 const RIGHT: f32 = 12.;
+/// The mascot's frame, in window pixels.
+const FRAME_W: f32 = mascot3d::WIDTH as f32 * CELL;
+const FRAME_H: f32 = mascot3d::HEIGHT as f32 * CELL;
+/// The shortest trip, in window pixels. With less room on both sides, a
+/// travel act plays in place.
+const MIN_TRIP: f64 = 64.;
+/// The longest trip, in seconds.
+const MAX_TRIP: f64 = 10.;
 
 /// What the stage should show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,8 +83,39 @@ struct Play {
     entrance: bool,
     /// It is the turn's last act: it plays once, then pops out.
     ending: bool,
-    /// The act before it, which it flows out of (its state, act and start).
-    from: Option<(State, usize, f64)>,
+    /// The act before it, which it flows out of (its state, act and start,
+    /// and whether it played in a mirror).
+    from: Option<(State, usize, f64, bool)>,
+    /// The trip that a travel act makes along the composer.
+    trip: Option<Trip>,
+}
+
+/// A trip along the composer's top edge. A spot is the mascot's distance
+/// left of its home at the right end, in window pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Trip {
+    from: f64,
+    to: f64,
+    /// Window pixels a second.
+    speed: f64,
+}
+
+impl Trip {
+    /// How long it takes, in seconds.
+    fn length(&self) -> f64 {
+        (self.to - self.from).abs() / self.speed
+    }
+
+    /// Where the mascot is `age` seconds into it.
+    fn at(&self, age: f64) -> f64 {
+        let gone = (self.speed * age.max(0.)).min((self.to - self.from).abs());
+        self.from + gone * (self.to - self.from).signum()
+    }
+
+    /// It goes left: the act goes right, so it plays in a mirror.
+    fn leftward(&self) -> bool {
+        self.to > self.from
+    }
 }
 
 /// The acts of one state still to deal this round, and the last one dealt.
@@ -80,6 +132,10 @@ pub(crate) struct MascotStage {
     decks: HashMap<State, Deck>,
     /// The state of the random numbers that shuffle the decks.
     seed: u64,
+    /// Where the mascot stands between trips: window pixels left of home.
+    spot: f64,
+    /// The composer's width, from the last paint (0 until then).
+    width: Rc<Cell<f32>>,
 }
 
 /// The state a tool call acts out.
@@ -120,20 +176,71 @@ impl MascotStage {
             play: None,
             decks: HashMap::new(),
             seed: seed | 1,
+            spot: 0.,
+            width: Rc::new(Cell::new(0.)),
         }
     }
 
     /// The bounds the stage takes on the composer box: the mascot's ground
-    /// on the box's top edge, near its right end. The props reach around
-    /// the mascot, so the stage is larger than the mascot.
+    /// on the box's top edge, from one end of the box to the other, so the
+    /// mascot can travel along it. The props reach around the mascot, so
+    /// the stage is taller than the mascot.
     pub(crate) fn placement() -> gpui::StyleRefinement {
-        let (w, h) = (mascot3d::WIDTH as f32, mascot3d::HEIGHT as f32);
         gpui::StyleRefinement::default()
             .absolute()
-            .right(px(RIGHT))
+            .left(px(0.))
+            .right(px(0.))
             .top(px(-mascot3d::GROUND as f32 * CELL))
-            .w(px(w * CELL))
-            .h(px(h * CELL))
+            .h(px(FRAME_H))
+    }
+
+    /// The farthest spot from home: the frame `RIGHT` from the left end.
+    fn track(&self) -> f64 {
+        (self.width.get() - 2. * RIGHT - FRAME_W).max(0.) as f64
+    }
+
+    /// Where the mascot is at `now`: on its trip, or at its spot.
+    fn spot_at(&self, now: f64) -> f64 {
+        self.play
+            .and_then(|play| Some(play.trip?.at(now - play.since)))
+            .unwrap_or(self.spot)
+    }
+
+    /// Where the mascot's frame stands at `now`, in window pixels left of
+    /// home: on the track, on whole stage pixels.
+    fn position(&self, now: f64) -> f32 {
+        let spot = self.spot_at(now).clamp(0., self.track()) as f32;
+        (spot / CELL).round() * CELL
+    }
+
+    /// The trip that act `act` of `state` makes from the mascot's spot, if
+    /// it travels and there is room. It goes to a side with room (either
+    /// one at random when both have it), at least half the way to its end.
+    fn plan(&mut self, state: State, act: usize) -> Option<Trip> {
+        let figure = mascot3d::figure(self.look.0);
+        let pace = (state.acts()[act].play)(0., &figure).pace;
+        if pace <= 0. {
+            return None;
+        }
+        let speed = pace * SPEED * CELL as f64;
+        let track = self.track();
+        let ways: Vec<(f64, f64)> = [(1., track - self.spot), (-1., self.spot)]
+            .into_iter()
+            .filter(|&(_, room)| room >= MIN_TRIP)
+            .collect();
+        let (way, room) = match ways.as_slice() {
+            [] => return None,
+            [one] => *one,
+            both => both[(self.random() % 2) as usize],
+        };
+        let far = room.min(speed * MAX_TRIP);
+        let share = 0.5 + 0.5 * (self.random() % 1000) as f64 / 999.;
+        let distance = (far * share).clamp(MIN_TRIP.min(far), far);
+        Some(Trip {
+            from: self.spot,
+            to: self.spot + way * distance,
+            speed,
+        })
     }
 
     /// Takes the mascot and what the conversation does now.
@@ -178,14 +285,22 @@ impl MascotStage {
         act
     }
 
-    /// The next act of `state` on stage. Unless the mascot pops in, the new
-    /// act flows out of the one on stage.
+    /// The next act of `state` on stage.
     fn start(&mut self, state: State, now: f64, entrance: bool, ending: bool) {
         let act = self.deal(state);
-        let from = self
-            .play
-            .filter(|_| !entrance)
-            .map(|play| (play.state, play.act, play.since));
+        self.begin(state, act, now, entrance, ending);
+    }
+
+    /// Act `act` of `state` on stage. Unless the mascot pops in, the new
+    /// act flows out of the one on stage. A trip on the way stops where the
+    /// mascot is, and a travel act plans the next one.
+    fn begin(&mut self, state: State, act: usize, now: f64, entrance: bool, ending: bool) {
+        self.spot = self.spot_at(now).clamp(0., self.track());
+        let from = self.play.filter(|_| !entrance).map(|play| {
+            let mirrored = play.trip.is_some_and(|trip| trip.leftward());
+            (play.state, play.act, play.since, mirrored)
+        });
+        let trip = if ending { None } else { self.plan(state, act) };
         self.play = Some(Play {
             state,
             act,
@@ -193,6 +308,7 @@ impl MascotStage {
             entrance,
             ending,
             from,
+            trip,
         });
     }
 
@@ -207,22 +323,25 @@ impl MascotStage {
         // One loop of the act; its own clock runs faster than the window's.
         let lap = play.state.acts()[play.act].length / SPEED;
         let age = now - play.since;
+        // A travel act ends when the mascot gets there: it does not run on
+        // the spot.
+        let arrived = play.trip.is_some_and(|trip| age >= trip.length());
         match self.cue {
             // A new turn begins while the last one's ending plays.
             Cue::Live(state) if play.ending => self.start(state, now, true, false),
             Cue::Live(state) if state != play.state => {
-                if age >= DWELL {
+                if age >= DWELL || arrived {
                     self.start(state, now, false, false);
                 }
             }
             // The same state: the next act of its deck, after a while.
             Cue::Live(state) => {
-                if age >= hold(lap) {
+                if arrived || (play.trip.is_none() && age >= hold(lap)) {
                     self.start(state, now, false, false);
                 }
             }
             Cue::Ended { failed } if !play.ending => {
-                if age >= END_WAIT {
+                if age >= END_WAIT || arrived {
                     let state = if failed { State::Error } else { State::Done };
                     self.start(state, now, false, true);
                 }
@@ -243,19 +362,21 @@ impl MascotStage {
         let age = (now - play.since).max(0.);
         let figure = mascot3d::figure(self.look.0);
         // An act's moment at `now`; its clock runs faster than the window's.
-        let at = |state: State, act: usize, since: f64| {
+        let at = |state: State, act: usize, since: f64, mirrored: bool| {
             let act = &state.acts()[act];
-            (act.play)(
+            let scene = (act.play)(
                 ((now - since).max(0.) * SPEED).rem_euclid(act.length),
                 &figure,
-            )
+            );
+            if mirrored { scene.mirrored() } else { scene }
         };
-        let mut scene = at(play.state, play.act, play.since);
-        if let Some((state, act, since)) = play.from
+        let mirrored = play.trip.is_some_and(|trip| trip.leftward());
+        let mut scene = at(play.state, play.act, play.since, mirrored);
+        if let Some((state, act, since, mirrored)) = play.from
             && age < BLEND
         {
             let e = mascot3d::acts::ease(age / BLEND);
-            scene = mascot3d::blend(&at(state, act, since), &scene, e);
+            scene = mascot3d::blend(&at(state, act, since, mirrored), &scene, e);
         }
         let mut zoom = 1.;
         if play.entrance {
@@ -284,6 +405,7 @@ impl Render for MascotStage {
                     entrance: false,
                     ending: false,
                     from: None,
+                    trip: None,
                 }),
                 (Cue::Ended { .. }, _) => None,
             };
@@ -294,7 +416,7 @@ impl Render for MascotStage {
             now
         };
         let Some(scene) = self.scene(now) else {
-            return div().size_full();
+            return div().size_full().into_any_element();
         };
         if !still {
             crate::pulse::request(crate::pulse::Rate::Smooth, window, cx);
@@ -306,45 +428,68 @@ impl Render for MascotStage {
             .play
             .map(|play| (play.state.name(), play.state.acts()[play.act].name))
             .unwrap_or_default();
+        let width = self.width.clone();
         div()
             .size_full()
-            .debug_selector(move || format!("mascot-stage-{state}"))
+            .relative()
+            // Learns the composer's width, for the trips.
+            .child(
+                canvas(
+                    move |bounds, _, _| width.set(bounds.size.width.as_f32()),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(
                 div()
-                    .size_full()
-                    .debug_selector(move || format!("mascot-act-{act}"))
+                    .absolute()
+                    .top_0()
+                    .right(px(RIGHT + self.position(now)))
+                    .w(px(FRAME_W))
+                    .h(px(FRAME_H))
+                    .debug_selector(move || format!("mascot-stage-{state}"))
                     .child(
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds: Bounds<Pixels>, _, window, _| {
-                                // Whole device pixels, so the art stays sharp.
-                                let scale = window.scale_factor();
-                                let snap = |v: Pixels| px((v.as_f32() * scale).round() / scale);
-                                let bounds = Bounds::new(
-                                    point(snap(bounds.origin.x), snap(bounds.origin.y)),
-                                    bounds.size,
-                                );
-                                // One quad for each run of one colour in a row.
-                                for (y, row) in frame.cells.chunks(mascot3d::WIDTH).enumerate() {
-                                    let mut x = 0;
-                                    while x < row.len() {
-                                        let Some(colour) = row[x] else {
-                                            x += 1;
-                                            continue;
-                                        };
-                                        let start = x;
-                                        while x < row.len() && row[x] == Some(colour) {
-                                            x += 1;
-                                        }
-                                        paint(window, bounds, start, y, x - start, colour);
-                                    }
-                                }
-                            },
-                        )
-                        .size_full(),
+                        div()
+                            .size_full()
+                            .debug_selector(move || format!("mascot-act-{act}"))
+                            .child(draw(frame)),
                     ),
             )
+            .into_any_element()
     }
+}
+
+/// A canvas that paints `frame`, one stage pixel a `CELL`.
+fn draw(frame: mascot3d::Frame) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            // Whole device pixels, so the art stays sharp.
+            let scale = window.scale_factor();
+            let snap = |v: Pixels| px((v.as_f32() * scale).round() / scale);
+            let bounds = Bounds::new(
+                point(snap(bounds.origin.x), snap(bounds.origin.y)),
+                bounds.size,
+            );
+            // One quad for each run of one colour in a row.
+            for (y, row) in frame.cells.chunks(mascot3d::WIDTH).enumerate() {
+                let mut x = 0;
+                while x < row.len() {
+                    let Some(colour) = row[x] else {
+                        x += 1;
+                        continue;
+                    };
+                    let start = x;
+                    while x < row.len() && row[x] == Some(colour) {
+                        x += 1;
+                    }
+                    paint(window, bounds, start, y, x - start, colour);
+                }
+            }
+        },
+    )
+    .size_full()
 }
 
 fn paint(
@@ -362,6 +507,20 @@ fn paint(
         ),
         colour,
     ));
+}
+
+#[cfg(test)]
+impl MascotStage {
+    /// Puts act `name` of `state` on stage now, as if the deck dealt it.
+    pub(crate) fn play_act(&mut self, state: State, name: &str, cx: &mut gpui::App) {
+        let act = state
+            .acts()
+            .iter()
+            .position(|act| act.name == name)
+            .expect("the act exists");
+        let now = crate::pulse::elapsed(cx).as_secs_f64();
+        self.begin(state, act, now, false, false);
+    }
 }
 
 #[cfg(test)]
@@ -534,5 +693,168 @@ mod tests {
         stage.cue = Cue::Ended { failed: true };
         stage.advance(5.);
         assert_eq!(stage.play.map(|p| p.state), Some(State::Error));
+    }
+
+    /// The index of the running act `name`.
+    fn running(name: &str) -> usize {
+        State::Running
+            .acts()
+            .iter()
+            .position(|act| act.name == name)
+            .expect("the act exists")
+    }
+
+    /// A stage on a composer `width` window pixels wide, the mascot `spot`
+    /// pixels left of home, while the turn runs commands.
+    fn composer(width: f32, spot: f64) -> MascotStage {
+        let mut stage = MascotStage::new(("dino", 0x22c55e));
+        stage.width.set(width);
+        stage.spot = spot;
+        stage.cue = Cue::Live(State::Running);
+        stage
+    }
+
+    #[test]
+    fn a_jog_runs_the_mascot_along_the_composer_and_it_stays_where_it_gets() {
+        let mut stage = composer(800., 0.);
+        stage.begin(State::Running, running("jogging"), 0., false, false);
+        let trip = stage.play.and_then(|p| p.trip).expect("the jog travels");
+        // From home at the right end, the only room is to the left.
+        assert!(trip.leftward());
+        assert!(trip.to - trip.from >= MIN_TRIP && trip.to <= stage.track());
+        // It runs at the jog's pace: 64 stage pixels a second of the act,
+        // at 1.5 times its speed, half a window pixel each.
+        assert_eq!(trip.speed, 48.);
+        assert_eq!(stage.spot_at(1.), 48.);
+        // The jog runs right, so it plays in a mirror to run left.
+        let scene = stage.scene(1.).expect("on stage");
+        assert!(scene.pose.yaw < 0., "it faces left: {}", scene.pose.yaw);
+        // It gets there, stops, and the next act plays at that spot.
+        let there = trip.length();
+        stage.advance(there - 0.01);
+        assert_eq!(stage.play.map(|p| p.act), Some(running("jogging")));
+        stage.advance(there + 0.01);
+        assert_ne!(stage.play.map(|p| p.act), Some(running("jogging")));
+        assert_eq!(stage.spot, trip.to);
+        let next = stage.play.expect("the turn still runs");
+        if next.trip.is_none() {
+            assert_eq!(stage.spot_at(there + 5.), trip.to, "it stays");
+        }
+    }
+
+    #[test]
+    fn a_trip_cut_short_stops_where_the_mascot_is() {
+        let mut stage = composer(800., 0.);
+        stage.begin(State::Running, running("steam train"), 0., false, false);
+        let trip = stage.play.and_then(|p| p.trip).expect("the train travels");
+        assert!(trip.length() > DWELL);
+        // The AI reads a file: after a moment, the train stops and the
+        // mascot reads where it is.
+        stage.cue = Cue::Live(State::Reading);
+        stage.advance(DWELL);
+        assert_eq!(stage.play.map(|p| p.state), Some(State::Reading));
+        assert_eq!(stage.spot, trip.at(DWELL));
+        assert_eq!(stage.spot_at(DWELL + 5.), trip.at(DWELL));
+        // The turn ends there, and the next one starts there.
+        stage.cue = Cue::Ended { failed: false };
+        stage.advance(DWELL + 10.);
+        stage.advance(DWELL + 20.);
+        assert!(stage.play.is_none());
+        stage.cue = Cue::Live(State::Thinking);
+        stage.advance(DWELL + 30.);
+        assert_eq!(stage.position(DWELL + 30.), trip.at(DWELL) as f32);
+    }
+
+    #[test]
+    fn a_trip_goes_to_a_side_with_room() {
+        // At the left end, the jog goes right, with no mirror.
+        let mut stage = composer(400., 300.);
+        let track = stage.track();
+        stage.spot = track;
+        stage.begin(State::Running, running("jogging"), 0., false, false);
+        let trip = stage.play.and_then(|p| p.trip).expect("the jog travels");
+        assert!(!trip.leftward() && trip.to >= 0.);
+        assert!(stage.scene(1.).expect("on stage").pose.yaw > 0.);
+        // In the middle, either way, each time at least half the way to
+        // the end.
+        let mut ways = (false, false);
+        for k in 0..40 {
+            let mut stage = composer(800., 0.);
+            stage.seed = 2 * k + 1;
+            stage.spot = stage.track() / 2.;
+            stage.begin(State::Running, running("jogging"), 0., false, false);
+            let trip = stage.play.and_then(|p| p.trip).expect("the jog travels");
+            let room = if trip.leftward() {
+                stage.track() - trip.from
+            } else {
+                trip.from
+            };
+            assert!((trip.to - trip.from).abs() >= room / 2. - 1e-9);
+            if trip.leftward() {
+                ways.0 = true;
+            } else {
+                ways.1 = true;
+            }
+        }
+        assert_eq!(ways, (true, true));
+        // A narrow composer has no room: the jog plays in place, facing
+        // right.
+        let mut stage = composer(120., 0.);
+        assert!(stage.track() < MIN_TRIP);
+        stage.begin(State::Running, running("jogging"), 0., false, false);
+        assert_eq!(stage.play.and_then(|p| p.trip), None);
+        assert!(stage.scene(1.).expect("on stage").pose.yaw > 0.);
+    }
+
+    #[test]
+    fn the_movement_acts_travel_along_the_composer() {
+        let figure = mascot3d::figure("cat");
+        let moving: Vec<(State, usize)> = State::ALL
+            .into_iter()
+            .flat_map(|state| (0..state.acts().len()).map(move |act| (state, act)))
+            .filter(|&(state, act)| (state.acts()[act].play)(0., &figure).pace > 0.)
+            .collect();
+        let names: Vec<&str> = moving
+            .iter()
+            .map(|&(state, act)| state.acts()[act].name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "walk and read",
+                "jogging",
+                "steam train",
+                "skateboard",
+                "courier"
+            ]
+        );
+        for (state, act) in moving {
+            let mut stage = composer(800., 0.);
+            stage.cue = Cue::Live(state);
+            stage.begin(state, act, 0., false, false);
+            let trip = stage.play.and_then(|p| p.trip);
+            assert!(
+                trip.is_some_and(|trip| trip.leftward()),
+                "{} goes left from home",
+                state.acts()[act].name
+            );
+        }
+    }
+
+    #[test]
+    fn an_act_that_stays_does_not_travel() {
+        let mut stage = composer(800., 100.);
+        stage.begin(State::Running, running("terminal"), 0., false, false);
+        assert_eq!(stage.play.and_then(|p| p.trip), None);
+        assert_eq!(stage.spot_at(5.), 100.);
+    }
+
+    #[test]
+    fn the_mascot_stays_on_a_composer_that_gets_narrower() {
+        let stage = composer(800., 600.);
+        assert_eq!(stage.position(0.), 600.);
+        stage.width.set(400.);
+        assert_eq!(stage.position(0.), stage.track() as f32);
+        assert!(stage.position(0.) + FRAME_W + 2. * RIGHT <= 400.);
     }
 }

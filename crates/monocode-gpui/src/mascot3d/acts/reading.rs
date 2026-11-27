@@ -57,6 +57,11 @@ pub(crate) const ACTS: &[Act] = &[
         length: 6.,
         play: worm,
     },
+    Act {
+        name: "walk and read",
+        length: 6.,
+        play: walk,
+    },
 ];
 
 /// The eyes look at (x, y), unless they blink.
@@ -119,6 +124,39 @@ fn pages(t: f64, _: &Figure) -> Scene {
         let page = book.put(&PAGE, [0., -5., 0.6], -turn * PI, 0., 0.);
         scene = scene.with(page);
     }
+    scene
+}
+
+/// It walks along with its nose in an open book: it reads each line, and
+/// turns a page as it goes. On the composer it really walks along (see
+/// [`Scene::pace`]).
+fn walk(t: f64, _: &Figure) -> Scene {
+    /// How fast it walks, in pixels a second: 11 a step.
+    const PACE: f64 = 22.;
+    let page = t % 3.;
+    let turn = ease(span(page, 2.3, 2.9));
+    let (x, y) = if page < 2.3 {
+        let (x, line) = scan(page / 2.3, 3.);
+        (x, 0.5 + 0.5 * line)
+    } else {
+        (1. - 2. * turn, 0.5)
+    };
+    let mut pose = idle(t);
+    pose.eyes = gaze(pose.eyes, x, y);
+    pose.yaw = 0.45 + 0.1 * x;
+    pose.pitch = 0.08;
+    // A step each half second, with a bob and a sway.
+    pose.y = -bounce(t, 0.5) * 1.3;
+    pose.roll = 0.05 * wave(t, 1.);
+    pose.talk = (t * 2.) as i32 % 2 == 1;
+    let book = Mount::new([0., -6., 12.], 0., -0.85, 0., 1.2).held();
+    let mut scene = Scene::new(pose).with(book.put(&BOOK, [0., 0., 0.], 0., 0., 0.));
+    if turn > 0. && turn < 1. {
+        // The page turns over its spine, from the right page to the left.
+        let page = book.put(&PAGE, [0., -5., 0.6], -turn * PI, 0., 0.);
+        scene = scene.with(page);
+    }
+    scene.pace = PACE;
     scene
 }
 

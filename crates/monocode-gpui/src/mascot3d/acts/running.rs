@@ -57,6 +57,11 @@ pub(crate) const ACTS: &[Act] = &[
         length: 3.,
         play: train,
     },
+    Act {
+        name: "skateboard",
+        length: 3.,
+        play: skate,
+    },
 ];
 
 const GREY: u32 = 0x8b949e;
@@ -152,9 +157,12 @@ fn terminal(t: f64, _f: &Figure) -> Scene {
     Scene::new(pose).with_all(items)
 }
 
-/// It runs in place, fast; dust puffs fly behind and the ground streams by.
+/// It runs to the right, fast, and dust puffs fly behind. On the composer
+/// it really runs along (see [`Scene::pace`]).
 fn jog(t: f64, f: &Figure) -> Scene {
     const STEP: f64 = 0.25;
+    /// How fast it runs, in pixels a second: 16 a step.
+    const PACE: f64 = 64.;
     let n = (t / STEP).floor() as i64;
     let local = t / STEP - n as f64;
     let mut pose = idle(t);
@@ -169,6 +177,7 @@ fn jog(t: f64, f: &Figure) -> Scene {
         Eyes::Focused
     };
     let mut scene = Scene::new(pose);
+    scene.pace = PACE;
     // A puff of dust from each step, blown back.
     for back in 0..3 {
         let born = (n - back) as f64 * STEP;
@@ -196,14 +205,6 @@ fn jog(t: f64, f: &Figure) -> Scene {
                 .size(bump(u))
                 .tint(0xc9d1d9),
         );
-    }
-    // The ground streams past under it.
-    for i in 0..6 {
-        let x = (i as f64 * 16. - 64. * t).rem_euclid(96.) - 48.;
-        let size = 1. - span(x.abs(), 32., 40.);
-        if size > 0. {
-            scene = scene.with(place(&STREAK).at(x, 0.5, 9.).size(size).tint(0x6b7280));
-        }
     }
     // Sweat flies off now and then.
     let u = (t + 0.3).fract();
@@ -630,11 +631,14 @@ fn stopwatch(t: f64, _f: &Figure) -> Scene {
     scene
 }
 
-/// It rides a little steam train; the wheels turn, the track runs by and
-/// the chimney puffs.
+/// It rides a little steam train to the right; the wheels turn and the
+/// chimney puffs. On the composer the train really goes along (see
+/// [`Scene::pace`]).
 fn train(t: f64, _f: &Figure) -> Scene {
     const WAGON_X: f64 = -14.;
     const ENGINE_X: f64 = 19.;
+    /// How fast it goes, in pixels a second: the wheels roll two turns.
+    const PACE: f64 = 44.;
     let spin = (t * 2.).fract() * TAU;
     let clack = |phase: f64| bump(((t + phase) * 2.).fract()).powi(6);
     let wagon_y = -0.8 * clack(0.15);
@@ -654,18 +658,10 @@ fn train(t: f64, _f: &Figure) -> Scene {
         Eyes::Happy
     };
     let mut scene = Scene::new(pose)
-        .with(place(&RAIL).at(0., 0., 3.))
         .with(place(&WAGON).at(WAGON_X, wagon_y, 0.))
         .with(place(&ENGINE).at(ENGINE_X, engine_y, 0.))
         .with(place(&COUPLING).at((WAGON_X + ENGINE_X) / 2. + 1.5, -4.2, 0.));
-    // The ties run back under the train.
-    for i in 0..8 {
-        let x = (i as f64 * 11. - 44. * t).rem_euclid(88.) - 44.;
-        let size = 1. - span(x.abs(), 34., 41.);
-        if size > 0. {
-            scene = scene.with(place(&TIE).at(x, 0.9, 3.).size(size));
-        }
-    }
+    scene.pace = PACE;
     for (x, z, y) in [
         (WAGON_X - 9., 8., wagon_y),
         (WAGON_X + 9., 8., wagon_y),
@@ -686,6 +682,66 @@ fn train(t: f64, _f: &Figure) -> Scene {
                 )
                 .size((1.3 + 1.5 * u) * span(u, 0., 0.08) * (1. - ease_in(span(u, 0.5, 1.))))
                 .tint(0xf1f3f5),
+        );
+    }
+    scene
+}
+
+/// It rides a skateboard to the right: two kicks of a foot, a long glide,
+/// and a little ollie. On the composer it really rolls along (see
+/// [`Scene::pace`]).
+fn skate(t: f64, _f: &Figure) -> Scene {
+    /// How fast it rolls, in pixels a second.
+    const PACE: f64 = 56.;
+    /// The top of the board's deck.
+    const DECK: f64 = -4.8;
+    let push = span(t, 0., 0.8);
+    let kick = bump((push * 2.).fract());
+    let pushing = t < 0.8;
+    let (lift, squash) = hop(span(t, 2.1, 2.8));
+    let air = lift * 8.;
+    let mut pose = idle(t);
+    pose.yaw = 0.9;
+    pose.y = DECK - air;
+    pose.squash += squash + 0.08 * kick;
+    // It leans into the push, and sways a little as it glides.
+    pose.roll = 0.14 * bump(push) - 0.04 * wave(t, 1.5) * (1. - bump(push));
+    pose.talk = pushing && kick > 0.3;
+    pose.eyes = if lift > 0.3 {
+        Eyes::Wide
+    } else if pushing || t > 2.9 {
+        Eyes::Focused
+    } else if blinking(t, 3., 1.6) {
+        Eyes::Blink
+    } else {
+        Eyes::Happy
+    };
+    // The nose comes up as it pops the ollie, and the tail as it lands.
+    let tilt = -0.3 * bump(span(t, 2.1, 2.5)) + 0.15 * bump(span(t, 2.5, 2.8));
+    let mut scene = Scene::new(pose).with(place(&SKATEBOARD).at(0., -air, 0.).roll(tilt));
+    scene.pace = PACE;
+    // A puff of dust from each kick.
+    for k in 0..2 {
+        let born = 0.15 + 0.4 * k as f64;
+        let u = span(t, born, born + 0.6);
+        if u > 0. && u < 1. {
+            scene = scene.with(
+                place(&PUFF)
+                    .at(-10. - 10. * ease_out(u), -1.5 - 2. * u, 3.)
+                    .size((0.7 + 0.6 * u) * (1. - ease_in(u)))
+                    .tint(0xd8c9b0),
+            );
+        }
+    }
+    // Streaks of speed behind it as it glides.
+    let glide = span(t, 0.8, 1.2) * (1. - span(t, 2.6, 3.));
+    for (i, y) in [-22., -12.].into_iter().enumerate() {
+        let u = (t / 0.6 + i as f64 * 0.5).fract();
+        scene = scene.with(
+            place(&STREAK)
+                .at(-16. - 20. * u, y + DECK, -4.)
+                .size(bump(u) * glide)
+                .tint(0xc9d1d9),
         );
     }
     scene
@@ -1113,6 +1169,29 @@ static COUPLING: LazyLock<Prop> = LazyLock::new(|| {
     k.build(1.2, [0., 0., 0.])
 });
 
+/// A skateboard, 20 long at 1.2 with its nose to +x: a deck with turned-up
+/// ends on two trucks and four wheels. Its origin is the ground under its
+/// middle; the deck's top is 4.8 up.
+static SKATEBOARD: LazyLock<Prop> = LazyLock::new(|| {
+    // A dark deck shows on a mascot of any colour.
+    let mut k = Kit::new(&[
+        Ink::Fixed(0x3a3f47),
+        Ink::Fixed(0xaab3bd),
+        Ink::Fixed(0xf4f1e8),
+    ]);
+    k.block([-7, -3, -3], [7, -3, 3], 0);
+    k.block([-8, -4, -3], [-8, -4, 3], 0);
+    k.block([8, -4, -3], [8, -4, 3], 0);
+    k.block([-5, -2, -1], [-4, -2, 1], 1);
+    k.block([4, -2, -1], [5, -2, 1], 1);
+    for x in [-5, 4] {
+        for z in [-3, 2] {
+            k.block([x, -1, z], [x + 1, 0, z + 1], 2);
+        }
+    }
+    k.build(1.2, [0., 0.5, 0.])
+});
+
 /// A small wheel facing the viewer, 7 across, with a spoke that shows it
 /// turn; its origin is its middle.
 static WHEEL_SMALL: LazyLock<Prop> = LazyLock::new(|| {
@@ -1124,19 +1203,5 @@ static WHEEL_SMALL: LazyLock<Prop> = LazyLock::new(|| {
     k.disc([0., 0., 0.], Axis::Z, 3., 0.5, 0);
     k.disc([0., 0., 1.], Axis::Z, 1.6, 0.5, 1);
     k.block([0, -2, 1], [0, 2, 1], 2);
-    k.build(1.2, [0., 0., 0.])
-});
-
-/// The rail, 70 long; its origin is its middle.
-static RAIL: LazyLock<Prop> = LazyLock::new(|| {
-    let mut k = Kit::new(&[Ink::Fixed(0x9aa3ad)]);
-    k.block([-29, 0, -1], [28, 0, 1], 0);
-    k.build(1.2, [-0.5, 0., 0.])
-});
-
-/// A wooden tie under the rail, 3 × 9; its origin is its middle.
-static TIE: LazyLock<Prop> = LazyLock::new(|| {
-    let mut k = Kit::new(&[Ink::Fixed(0x7a5536)]);
-    k.block([-1, 0, -4], [1, 0, 4], 0);
     k.build(1.2, [0., 0., 0.])
 });

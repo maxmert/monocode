@@ -133,6 +133,8 @@ pub(crate) struct Item {
     pub held: bool,
     /// A colour for the prop's first ink: a book's cover, confetti.
     pub tint: Option<u32>,
+    /// Mirror the prop, left for right: a train that goes left.
+    pub flip: bool,
 }
 
 /// `prop` at the stage's origin, upright, its own size.
@@ -146,6 +148,7 @@ pub(crate) fn place(prop: &'static Prop) -> Item {
         size: 1.,
         held: false,
         tint: None,
+        flip: false,
     }
 }
 
@@ -189,6 +192,11 @@ pub(crate) struct Scene {
     /// Everything larger or smaller around the middle of the ground: the
     /// stage pops the scene in and out with it.
     pub zoom: f64,
+    /// How fast the mascot travels to the right, in stage pixels a second
+    /// of the act's clock (0: it stays in its place). The stage moves the
+    /// mascot this fast along the composer, so the act shows only its gait:
+    /// no ground runs by under it.
+    pub pace: f64,
 }
 
 impl Scene {
@@ -198,7 +206,26 @@ impl Scene {
             items: Vec::new(),
             shadow: true,
             zoom: 1.,
+            pace: 0.,
         }
+    }
+    /// The scene in a mirror, left for right: a mascot that runs to the
+    /// right runs to the left. Its glints stay where the light puts them.
+    pub(crate) fn mirrored(mut self) -> Self {
+        let pose = &mut self.pose;
+        pose.x = -pose.x;
+        pose.yaw = -pose.yaw;
+        pose.roll = -pose.roll;
+        if let Eyes::Open { look } = pose.eyes {
+            pose.eyes = Eyes::look(-look.0, look.1);
+        }
+        for item in &mut self.items {
+            item.at[0] = -item.at[0];
+            item.yaw = -item.yaw;
+            item.roll = -item.roll;
+            item.flip = !item.flip;
+        }
+        self
     }
     pub(crate) fn with(mut self, item: Item) -> Self {
         self.items.push(item);
@@ -268,6 +295,7 @@ pub(crate) fn blend(from: &Scene, to: &Scene, e: f64) -> Scene {
         items,
         shadow: if first { from.shadow } else { to.shadow },
         zoom: lerp(from.zoom, to.zoom),
+        pace: if first { from.pace } else { to.pace },
     }
 }
 
@@ -323,7 +351,12 @@ pub(crate) fn figure(name: &str) -> Figure {
             eyes
         },
         eyes_x,
-        front: CUBE * 1.5,
+        front: shape
+            .eyes
+            .iter()
+            .map(|eye| eye.pupil.at[2])
+            .reduce(f64::max)
+            .unwrap_or(CUBE * 1.5),
         half_width,
     }
 }
@@ -495,7 +528,8 @@ fn draw_mascot(shape: &Shape, pose: &Pose, zoom: f64, raster: &mut Raster) {
     for spot in &shape.spots {
         let m = cube(&body, spot.pin.at, spot.column, pose);
         let (w, h) = spot.size;
-        let dots = (0..h).flat_map(|y| (0..w).map(move |x| (x, y, SPOT)));
+        let material = spot.material;
+        let dots = (0..h).flat_map(|y| (0..w).map(move |x| (x, y, material)));
         stamp(raster, &m, &spot.pin, spot.size, dots);
     }
 }
@@ -642,7 +676,11 @@ pub(crate) fn render_scene(name: &str, scene: &Scene, color: u32) -> Frame {
             rot_y(item.yaw),
             rot_x(item.pitch),
             rot_z(item.roll),
-            scale(item.size, item.size, item.size),
+            scale(
+                if item.flip { -item.size } else { item.size },
+                item.size,
+                item.size,
+            ),
         ]);
         for c in &item.prop.cubes {
             draw_cube(&mut raster, &place, c, item.prop.cube, offset as u8);
