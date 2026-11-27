@@ -92,6 +92,12 @@ pub(super) fn render(
                         copy,
                     ))
                 })
+                .children(
+                    summary
+                        .work_item
+                        .as_ref()
+                        .and_then(|item| crate::hover_detail::work_item_row(item, copy)),
+                )
                 .child(crate::hover_detail::row(
                     "path",
                     if worktree.is_some() {
@@ -210,6 +216,86 @@ mod tests {
         window
             .update(visual, |shell, _, _| {
                 assert!(shell.preview_copied.is_none())
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn an_open_sessions_card_opens_and_copies_its_pull_request(cx: &mut TestAppContext) {
+        pull_request_card(cx, true);
+    }
+
+    #[gpui::test]
+    fn a_saved_sessions_card_opens_and_copies_its_pull_request(cx: &mut TestAppContext) {
+        pull_request_card(cx, false);
+    }
+
+    /// The card of a session with an attached pull request. `open` false
+    /// drops the session's view, so the card comes from its saved summary.
+    fn pull_request_card(cx: &mut TestAppContext, open: bool) {
+        let (window, _, id) = crate::shell::tests::window(cx);
+        let url = "https://github.com/acme/app/pull/42";
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |session, _| {
+                    session.summary.has_messages = true;
+                    session.summary.work_item =
+                        monocode_core::session_groups::parse_github_work_item(url);
+                });
+                if !open {
+                    let view = shell.sessions.remove(&id).unwrap();
+                    shell
+                        .session_summaries
+                        .insert(id, view.read(cx).summary.clone());
+                }
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let row = visual
+            .debug_bounds(Box::leak(format!("sidebar-session-{id}").into_boxed_str()))
+            .unwrap();
+        visual.simulate_mouse_move(
+            row.origin + gpui::point(px(20.), px(16.)),
+            None,
+            Modifiers::default(),
+        );
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(130));
+        visual.run_until_parked();
+
+        let link = visual
+            .debug_bounds("hover-detail-work-item-link")
+            .expect("the card shows the attached pull request");
+        visual.simulate_mouse_move(link.center(), None, Modifiers::default());
+        visual.simulate_click(link.center(), Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(visual.opened_url().as_deref(), Some(url));
+        assert!(
+            visual.read_from_clipboard().is_none(),
+            "a click on the link opens it and copies nothing"
+        );
+
+        let detail = visual
+            .debug_bounds("hover-detail-work-item")
+            .expect("the pull request row");
+        let label = gpui::point(detail.origin.x + px(10.), detail.center().y);
+        visual.simulate_mouse_move(label, None, Modifiers::default());
+        visual.simulate_click(label, Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(
+            visual
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(url)
+        );
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.session_preview.is_some(), "the card stays open");
+                assert_eq!(shell.preview_copied, Some((id, "work-item")));
             })
             .unwrap();
     }

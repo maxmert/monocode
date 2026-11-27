@@ -462,6 +462,12 @@ impl Conversation {
                             copy,
                         ))
                     })
+                    .children(
+                        self.summary
+                            .work_item
+                            .as_ref()
+                            .and_then(|item| crate::hover_detail::work_item_row(item, copy)),
+                    )
                     .child(crate::hover_detail::row(
                         "path",
                         if linked { "Worktree" } else { "Directory" },

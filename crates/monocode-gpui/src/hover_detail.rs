@@ -1,7 +1,7 @@
-//! A detail row of a session hover card (Branch, Worktree, Directory). A
-//! click copies the full value. The row shows a copy icon on hover; after a
-//! copy its label turns into a green "Copied" with a check for a moment,
-//! so the card keeps its size and the value stays readable.
+//! A detail row of a session hover card (Branch, Pull request, Worktree,
+//! Directory). A click copies the full value. The row shows a copy icon on
+//! hover; after a copy its label turns into a green "Copied" with a check
+//! for a moment, so the card keeps its size and the value stays readable.
 use crate::theme::*;
 use gpui::{AnyElement, App, ClipboardItem, ElementId, Role, div, prelude::*, px, rgb};
 use std::rc::Rc;
@@ -26,6 +26,80 @@ pub(crate) fn row(
     field: &'static str,
     label: &'static str,
     shown: String,
+    full: String,
+    copy: &Copy,
+) -> AnyElement {
+    let value = div()
+        .flex_1()
+        .min_w_0()
+        .text_color(content(0.8))
+        .child(shown);
+    detail(field, label, value.into_any_element(), full, copy)
+}
+
+/// A detail whose value is a web link, as a session's pull request. A click
+/// on the value opens `url`; a click on the rest of the row copies it.
+pub(crate) fn link_row(
+    field: &'static str,
+    label: &'static str,
+    shown: String,
+    url: String,
+    copy: &Copy,
+) -> AnyElement {
+    let open = url.clone();
+    let value = div().flex_1().min_w_0().flex().child(
+        div()
+            .id(ElementId::Name(format!("hover-detail-{field}-link").into()))
+            .debug_selector(move || format!("hover-detail-{field}-link"))
+            .role(Role::Link)
+            .aria_label(format!("Open {}: {url}", label.to_lowercase()))
+            .min_w_0()
+            .truncate()
+            .text_color(accent_color())
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&open);
+            })
+            .child(shown),
+    );
+    detail(field, label, value.into_any_element(), url, copy)
+}
+
+/// A session's attached pull request or issue: `acme/app#42` from GitHub,
+/// GitLab or Azure DevOps, `ENG-42` from Jira or Linear. An item with no
+/// URL shows nothing.
+pub(crate) fn work_item_row(
+    item: &monocode_core::session_groups::WorkItem,
+    copy: &Copy,
+) -> Option<AnyElement> {
+    if item.url.trim().is_empty() {
+        return None;
+    }
+    let shown = match (item.kind.as_str(), item.repo.as_str()) {
+        (_, "") => format!("#{}", item.number),
+        ("jira" | "linear", key) => format!("{key}-{}", item.number),
+        (_, repo) => format!("{repo}#{}", item.number),
+    };
+    Some(link_row(
+        "work-item",
+        if item.kind == "pr" {
+            "Pull request"
+        } else {
+            "Issue"
+        },
+        shown,
+        item.url.clone(),
+        copy,
+    ))
+}
+
+fn detail(
+    field: &'static str,
+    label: &'static str,
+    value: AnyElement,
     full: String,
     copy: &Copy,
 ) -> AnyElement {
@@ -66,13 +140,7 @@ pub(crate) fn row(
                 })
                 .child(if copied { "Copied" } else { label }),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(content(0.8))
-                .child(shown),
-        )
+        .child(value)
         .child(
             div()
                 .flex_shrink_0()
