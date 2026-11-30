@@ -71,6 +71,10 @@ pub(crate) struct Preferences {
     pub autosave: bool,
     pub diff_view: String,
     pub composer_mascot: bool,
+    /// The mic in the composer and ⌥Space dictate.
+    pub voice_dictation: bool,
+    /// Releasing a held ⌥Space sends a dictation of three words or more.
+    pub voice_send_on_release: bool,
     /// What fills an empty session: "ink", "games" or "none".
     pub empty_session: String,
     // Providers
@@ -162,6 +166,8 @@ impl Default for Preferences {
             autosave: false,
             diff_view: "editor".into(),
             composer_mascot: true,
+            voice_dictation: true,
+            voice_send_on_release: false,
             empty_session: "ink".into(),
             show_remaining_usage: false,
             mask_emails: true,

@@ -180,6 +180,13 @@ impl Item {
             ..self
         }
     }
+    /// The prop as in a mirror, left for right.
+    pub(crate) fn flipped(self) -> Self {
+        Self {
+            flip: !self.flip,
+            ..self
+        }
+    }
 }
 
 /// One frame of an act: the mascot and the props around it.

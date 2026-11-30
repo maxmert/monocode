@@ -6,6 +6,7 @@
 //! A loop is 2, 3 or 6 seconds long, so any mix of acts lines up every six
 //! seconds.
 use super::{Eyes, Figure, Pose, Scene};
+pub(crate) use listening::is_wave;
 use std::f64::consts::TAU;
 
 mod compacting;
@@ -13,6 +14,7 @@ mod delegating;
 mod done;
 mod editing;
 mod error;
+mod listening;
 mod reading;
 mod running;
 mod searching;
@@ -34,11 +36,15 @@ pub(crate) enum State {
     Compacting,
     Done,
     Error,
+    /// The user dictates into the composer.
+    Listening,
+    /// A dictation ended: act 0 when its words stay, act 1 for a cancel.
+    Heard,
 }
 
 impl State {
     #[cfg(test)]
-    pub(crate) const ALL: [State; 11] = [
+    pub(crate) const ALL: [State; 13] = [
         State::Thinking,
         State::Reading,
         State::Searching,
@@ -50,6 +56,8 @@ impl State {
         State::Compacting,
         State::Done,
         State::Error,
+        State::Listening,
+        State::Heard,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -65,6 +73,8 @@ impl State {
             State::Compacting => "compacting",
             State::Done => "done",
             State::Error => "error",
+            State::Listening => "listening",
+            State::Heard => "heard",
         }
     }
 
@@ -82,6 +92,8 @@ impl State {
             State::Compacting => compacting::ACTS,
             State::Done => done::ACTS,
             State::Error => error::ACTS,
+            State::Listening => listening::ACTS,
+            State::Heard => listening::HEARD,
         }
     }
 }

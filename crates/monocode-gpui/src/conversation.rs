@@ -24,6 +24,9 @@ mod stage_tests;
 #[cfg(test)]
 mod submission_tests;
 mod title;
+pub(crate) mod voice;
+#[cfg(test)]
+mod voice_tests;
 mod worktree_naming;
 use crate::{
     composer_motion::ComposerMotion,
@@ -257,6 +260,19 @@ pub(crate) struct Conversation {
     ink: Option<Entity<crate::ink_field::InkField>>,
     /// The mascot on the composer's top edge, made when a turn first runs.
     stage: Option<Entity<crate::mascot_stage::MascotStage>>,
+    /// The dictation that fills the composer, while one listens.
+    voice: Option<voice::Dictation>,
+    /// How the last dictation ended (its words kept or not), until a turn
+    /// runs: the mascot nods or shrugs.
+    voice_heard: Option<bool>,
+    /// ⌥Space is down; the key repeats while the user holds it.
+    voice_key: bool,
+    /// What the last dictation's problem or stop was, until dismissed, and
+    /// the System Settings pane that fixes it.
+    voice_notice: Option<SharedString>,
+    voice_settings: Option<&'static str>,
+    _voice_edits: Subscription,
+    _voice_window: Option<Subscription>,
     cancel: Arc<AtomicBool>,
     title_cancel: Option<Arc<AtomicBool>>,
     worktree_name_cancel: Option<Arc<AtomicBool>>,
@@ -530,6 +546,9 @@ impl Conversation {
             this.open_typed_btw(cx);
         });
         input.update(cx, |input, _| input.set_alternate_submit(true));
+        let voice_edits = cx.subscribe(&input, |this, _, _: &input::VoiceEdited, cx| {
+            this.voice_edited(cx)
+        });
         let submission = cx.subscribe(&input, |this, _, _: &input::Submitted, cx| this.send(cx));
         let alternate_submission = cx
             .subscribe(&input, |this, _, _: &input::AlternateSubmitted, cx| {
@@ -698,6 +717,13 @@ impl Conversation {
             arcade: None,
             ink: None,
             stage: None,
+            voice: None,
+            voice_heard: None,
+            voice_key: false,
+            voice_notice: None,
+            voice_settings: None,
+            _voice_edits: voice_edits,
+            _voice_window: None,
             cancel: Arc::new(AtomicBool::new(false)),
             title_cancel: None,
             worktree_name_cancel: None,
@@ -896,6 +922,7 @@ impl Conversation {
     /// `invert` sends a mid-turn message the opposite way from the follow-up
     /// preference: queued when it steers, steering when it queues.
     fn send_follow_up(&mut self, invert: bool, cx: &mut Context<Self>) {
+        self.voice_before_send(cx);
         if self.is_remote() && self.remote_send_guard(cx) {
             return;
         }
@@ -2833,12 +2860,16 @@ impl Conversation {
         use crate::mascot3d::acts::State;
         let transcript = self.transcript.read(cx);
         let look = project_mascot(&self.project_appearance, &self.summary.cwd);
-        let cue = if self.busy {
+        let cue = if self.voice.is_some() {
+            Cue::Live(State::Listening)
+        } else if self.busy {
             Cue::Live(if self.needs_approval() {
                 State::Waiting
             } else {
                 transcript.live_state().unwrap_or(State::Thinking)
             })
+        } else if let Some(kept) = self.voice_heard {
+            Cue::Heard { kept }
         } else {
             Cue::Ended {
                 failed: transcript.last_turn_failed(),
@@ -2850,13 +2881,25 @@ impl Conversation {
     /// first turn that runs makes the mascot. A Mono signs its turns with
     /// its own mascot, so it gets none.
     pub(crate) fn sync_stage(&mut self, cx: &mut Context<Self>) {
-        if self.stage.is_none() && self.busy && self.settings.mono.is_none() {
+        if self.stage.is_none()
+            && (self.busy || self.voice.is_some())
+            && self.settings.mono.is_none()
+        {
             let (look, _) = self.stage_cue(cx);
             self.stage = Some(cx.new(|_| crate::mascot_stage::MascotStage::new(look)));
         }
+        // A turn's end shows its own act, not the nod of a dictation that
+        // ended while it ran.
+        if self.busy {
+            self.voice_heard = None;
+        }
         if let Some(stage) = self.stage.clone() {
             let (look, cue) = self.stage_cue(cx);
-            stage.update(cx, |stage, cx| stage.set(look, cue, cx));
+            let meter = self.voice_meter();
+            stage.update(cx, |stage, cx| {
+                stage.set_meter(meter);
+                stage.set(look, cue, cx)
+            });
         }
     }
     /// The mascot on the composer's top edge, unless Settings turns it off.
@@ -2927,7 +2970,7 @@ impl Conversation {
             })
             .into_iter()
             .collect();
-        div()
+        Self::voice_listeners(div(), cx)
             .relative()
             .w_full()
             .flex_shrink_0()
@@ -2943,6 +2986,7 @@ impl Conversation {
             .child(self.changes_shelf(window, cx))
             .child(self.background_shelf(window, cx))
             .child(self.message_queue(window, cx))
+            .children(self.voice_notice(cx))
             .children(if self.is_remote() { None } else { self.auth_notice(cx) })
             .when(self.settings.worktree_removed,|d|d.child(div().mb_2().p_3().rounded_lg().border_1().border_color(content(0.1)).flex().items_center().gap_3().text_size(px(12.)).child(div().flex_1().child("Worktree deleted. Select a branch or worktree to continue this conversation.")).child(tool_pill("reattach-worktree","Select worktree").child("Select worktree").on_click(cx.listener(|this,_,window,cx|this.open_git(GitMode::Worktree,window,cx))))))
             .when_some(self.settings.handoff.clone(), |d, handoff| {
@@ -3062,6 +3106,14 @@ impl Conversation {
                                     ),
                             )
                             .child(
+                                // While a dictation listens, its strip takes
+                                // the pills' place.
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -3069,6 +3121,7 @@ impl Conversation {
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .when(self.voice.is_some(), |d| d.invisible())
                                     .child(
                                         tool_pill("composer-model", "Model")
                                             .min_w_0()
@@ -3151,8 +3204,12 @@ impl Conversation {
                                     )
                                     .children(self.remote_control_chip(cx)),
                             )
+                                    .children(self.voice_strip()),
+                            )
+                            .children(self.voice_button(cx))
                             .child(self.action(has_value, window, cx)),
                     )
+                    .children(self.voice_glow())
                     .children(self.attachment_drop_overlay(12.)),
             )
             .children(
@@ -3907,8 +3964,21 @@ impl Render for Conversation {
             let focus = self.input.focus_handle(cx);
             self._input_focus = Some([
                 cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
-                cx.on_blur(&focus, window, |_, _, cx| cx.notify()),
+                cx.on_blur(&focus, window, |this, _, cx| {
+                    // A click away or another session ends a dictation; its
+                    // words stay.
+                    this.voice_blurred(cx);
+                    cx.notify()
+                }),
             ]);
+        }
+        if self._voice_window.is_none() {
+            // The window going to the back ends a dictation; its words stay.
+            self._voice_window = Some(cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.voice_blurred(cx);
+                }
+            }));
         }
         if self.response_events.is_none() {
             self.response_events = Some(cx.subscribe_in(
@@ -3925,7 +3995,8 @@ impl Render for Conversation {
         if !self.summary.has_messages {
             return self.empty(window, cx);
         }
-        self.attachment_drop_target("session-chat", cx)
+        let root = self.attachment_drop_target("session-chat", cx);
+        Self::voice_listeners(root, cx)
             .relative()
             .capture_action(
                 cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| {

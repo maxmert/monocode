@@ -30,6 +30,7 @@ impl AssetSource for Assets {
    "dashboard"=>include_bytes!("../assets/hugeicons/dashboard.svg"),
    "file"=>include_bytes!("../assets/hugeicons/file.svg"),
    "mono-send"=>include_bytes!("../assets/hugeicons/mono-send.svg"),
+   "mic"=>include_bytes!("../assets/hugeicons/mic.svg"),
    "mono-arrow-up"=>include_bytes!("../assets/hugeicons/mono-arrow-up.svg"),
    "mono-attach"=>include_bytes!("../assets/hugeicons/mono-attach.svg"),
    "gauge"=>include_bytes!("../assets/hugeicons/gauge.svg"),

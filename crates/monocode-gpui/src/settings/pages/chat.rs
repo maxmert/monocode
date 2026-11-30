@@ -165,6 +165,37 @@ impl SettingsView {
                 )],
             ),
             self.row(
+                Some("voice-dictation"),
+                true,
+                "Voice dictation",
+                Some(
+                    "Hold ⌥Space to talk, or tap it to listen hands-free. Apple's recognizer turns your words into text on this Mac."
+                        .into(),
+                ),
+                vec![self.toggle(
+                    "voice-dictation",
+                    "Voice dictation",
+                    p.voice_dictation,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.voice_dictation = on),
+                )],
+            ),
+            self.row(
+                Some("voice-send-on-release"),
+                true,
+                "Send when I release",
+                Some("Send the prompt when you release ⌥Space, if you said three words or more.".into()),
+                vec![self.toggle(
+                    "voice-send-on-release",
+                    "Send when I release",
+                    p.voice_send_on_release,
+                    !p.voice_dictation,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.voice_send_on_release = on),
+                )],
+            ),
+            self.row(
                 Some("empty-session"),
                 false,
                 "Empty session",

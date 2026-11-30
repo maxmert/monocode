@@ -127,8 +127,15 @@ fn a_mascot_stays_on_the_stage_in_every_pose() {
 fn every_act_loops_without_a_seam_and_stays_on_the_stage() {
     let names = names();
     for (s, state) in State::ALL.into_iter().enumerate() {
+        // A dictation is short, so listening has fewer acts; the end of
+        // one has a nod and a shrug.
+        let fewest = match state {
+            State::Listening => 4,
+            State::Heard => 2,
+            _ => 10,
+        };
         assert!(
-            state.acts().len() >= 10,
+            state.acts().len() >= fewest,
             "{} has too few acts",
             state.name()
         );

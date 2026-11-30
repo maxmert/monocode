@@ -70,6 +70,8 @@ pub(crate) enum Cue {
     Live(State),
     /// No turn runs; the last one failed or not.
     Ended { failed: bool },
+    /// No turn runs, and a dictation just ended: its words stay or not.
+    Heard { kept: bool },
 }
 
 /// The act on stage.
@@ -136,6 +138,10 @@ pub(crate) struct MascotStage {
     spot: f64,
     /// The composer's width, from the last paint (0 until then).
     width: Rc<Cell<f32>>,
+    /// The dictation's voice, while one listens: the waves grow with it.
+    meter: Option<Rc<crate::voice::ui::Meter>>,
+    /// When the voice was last loud, for the head tilt in a silence.
+    loud_at: Cell<f64>,
 }
 
 /// The state a tool call acts out.
@@ -178,7 +184,14 @@ impl MascotStage {
             seed: seed | 1,
             spot: 0.,
             width: Rc::new(Cell::new(0.)),
+            meter: None,
+            loud_at: Cell::new(0.),
         }
+    }
+
+    /// Takes the voice of the dictation that listens, or none.
+    pub(crate) fn set_meter(&mut self, meter: Option<Rc<crate::voice::ui::Meter>>) {
+        self.meter = meter;
     }
 
     /// The bounds the stage takes on the composer box: the mascot's ground
@@ -327,10 +340,15 @@ impl MascotStage {
         // the spot.
         let arrived = play.trip.is_some_and(|trip| age >= trip.length());
         match self.cue {
-            // A new turn begins while the last one's ending plays.
-            Cue::Live(state) if play.ending => self.start(state, now, true, false),
+            // A new turn begins while the last one's ending plays. After a
+            // dictation's nod the mascot is still there, so it flows on.
+            Cue::Live(state) if play.ending => {
+                self.start(state, now, play.state != State::Heard, false)
+            }
             Cue::Live(state) if state != play.state => {
-                if age >= DWELL || arrived {
+                // It listens at once, and stops listening at once.
+                let voice = state == State::Listening || play.state == State::Listening;
+                if age >= DWELL || arrived || voice {
                     self.start(state, now, false, false);
                 }
             }
@@ -346,13 +364,34 @@ impl MascotStage {
                     self.start(state, now, false, true);
                 }
             }
+            // A dictation ends: a nod or a shrug, at once.
+            Cue::Heard { kept } if !play.ending => {
+                self.begin(State::Heard, if kept { 0 } else { 1 }, now, false, true);
+            }
             // The ending plays once, then the stage is empty.
-            Cue::Ended { .. } => {
+            Cue::Ended { .. } | Cue::Heard { .. } => {
                 if age >= lap {
                     self.play = None;
                 }
             }
         }
+    }
+
+    /// A listening scene with the voice: the waves grow with it, the mascot
+    /// bobs to it, and in a silence it tilts its head.
+    fn hear(&self, scene: &mut Scene, level: f32, now: f64, since: f64) {
+        let level = level as f64;
+        for item in &mut scene.items {
+            if mascot3d::acts::is_wave(item.prop) {
+                item.size *= 0.35 + 0.9 * level;
+            }
+        }
+        scene.pose.y -= 1.5 * level;
+        if level > 0.12 {
+            self.loud_at.set(now);
+        }
+        let quiet = now - self.loud_at.get().max(since);
+        scene.pose.roll += 0.16 * mascot3d::acts::ease((quiet - 1.5) / 1.);
     }
 
     /// The scene on stage at `now`.
@@ -377,6 +416,11 @@ impl MascotStage {
         {
             let e = mascot3d::acts::ease(age / BLEND);
             scene = mascot3d::blend(&at(state, act, since, mirrored), &scene, e);
+        }
+        if play.state == State::Listening
+            && let Some(meter) = &self.meter
+        {
+            self.hear(&mut scene, meter.level.get(), now, play.since);
         }
         let mut zoom = 1.;
         if play.entrance {
@@ -407,7 +451,7 @@ impl Render for MascotStage {
                     from: None,
                     trip: None,
                 }),
-                (Cue::Ended { .. }, _) => None,
+                (Cue::Ended { .. } | Cue::Heard { .. }, _) => None,
             };
             0.
         } else {
@@ -748,11 +792,11 @@ mod tests {
         stage.begin(State::Running, running("steam train"), 0., false, false);
         let trip = stage.play.and_then(|p| p.trip).expect("the train travels");
         assert!(trip.length() > DWELL);
-        // The AI reads a file: after a moment, the train stops and the
-        // mascot reads where it is.
-        stage.cue = Cue::Live(State::Reading);
+        // The AI searches: after a moment, the train stops and the mascot
+        // searches where it is. (No searching act travels.)
+        stage.cue = Cue::Live(State::Searching);
         stage.advance(DWELL);
-        assert_eq!(stage.play.map(|p| p.state), Some(State::Reading));
+        assert_eq!(stage.play.map(|p| p.state), Some(State::Searching));
         assert_eq!(stage.spot, trip.at(DWELL));
         assert_eq!(stage.spot_at(DWELL + 5.), trip.at(DWELL));
         // The turn ends there, and the next one starts there.
@@ -839,6 +883,78 @@ mod tests {
                 state.acts()[act].name
             );
         }
+    }
+
+    #[test]
+    fn the_mascot_listens_at_once_and_nods_once_after() {
+        let mut stage = MascotStage::new(("cat", 0xef8c39));
+        stage.cue = Cue::Live(State::Thinking);
+        stage.advance(0.);
+        // A dictation starts mid-thought: no dwell before it listens.
+        stage.cue = Cue::Live(State::Listening);
+        stage.advance(0.2);
+        let play = stage.play.expect("on stage");
+        assert_eq!((play.state, play.entrance), (State::Listening, false));
+        // It ends with its words kept: one nod, then the stage is empty.
+        stage.cue = Cue::Heard { kept: true };
+        stage.advance(1.);
+        let play = stage.play.expect("it nods");
+        assert_eq!((play.state, play.act, play.ending), (State::Heard, 0, true));
+        let lap = State::Heard.acts()[0].length / SPEED;
+        stage.advance(1. + lap + 0.01);
+        assert!(stage.play.is_none());
+        // A cancel shrugs.
+        stage.cue = Cue::Live(State::Listening);
+        stage.advance(5.);
+        stage.cue = Cue::Heard { kept: false };
+        stage.advance(5.5);
+        assert_eq!(stage.play.map(|p| p.act), Some(1));
+    }
+
+    #[test]
+    fn a_turn_after_the_nod_flows_on_without_a_pop() {
+        let mut stage = MascotStage::new(("cat", 0xef8c39));
+        stage.cue = Cue::Live(State::Listening);
+        stage.advance(0.);
+        stage.cue = Cue::Heard { kept: true };
+        stage.advance(1.);
+        // The user sends: a turn starts while the mascot nods.
+        stage.cue = Cue::Live(State::Thinking);
+        stage.advance(1.1);
+        let play = stage.play.expect("on stage");
+        assert_eq!((play.state, play.entrance), (State::Thinking, false));
+    }
+
+    #[test]
+    fn the_sound_waves_grow_with_the_voice() {
+        let size = |level: f32| {
+            let mut stage = MascotStage::new(("ghost", 0x7c5cff));
+            stage.cue = Cue::Live(State::Listening);
+            stage.advance(0.);
+            let headphones = State::Listening
+                .acts()
+                .iter()
+                .position(|act| act.name == "headphones")
+                .unwrap();
+            let play = stage.play.unwrap();
+            stage.play = Some(Play {
+                act: headphones,
+                entrance: false,
+                ..play
+            });
+            let meter = std::rc::Rc::new(crate::voice::ui::Meter::default());
+            meter.level.set(level);
+            stage.set_meter(Some(meter));
+            let scene = stage.scene(0.5).expect("on stage");
+            scene
+                .items
+                .iter()
+                .filter(|item| mascot3d::acts::is_wave(item.prop))
+                .map(|item| item.size)
+                .sum::<f64>()
+        };
+        assert!(size(1.) > size(0.) * 2., "loud waves are larger");
+        assert!(size(0.) > 0., "quiet waves still show");
     }
 
     #[test]

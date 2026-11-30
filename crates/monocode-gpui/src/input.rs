@@ -84,6 +84,21 @@ pub(crate) enum CodeAction {
     Revert(usize),
 }
 pub struct Rejected(pub &'static str);
+/// The user typed, pasted or deleted while a dictation filled the field.
+/// The dictated words stay; the dictation ends.
+pub struct VoiceEdited;
+
+/// A dictation's words in the field.
+struct VoiceDraft {
+    /// The text and the selection before the dictation, for a cancel.
+    before: (SharedString, Range<usize>),
+    /// The bytes that the dictated words fill.
+    range: Range<usize>,
+    /// The bytes of `range`, from its start, that no longer change.
+    settled: usize,
+    /// The microphone's level, 0 to 1, for the caret.
+    level: f32,
+}
 
 pub fn bind(cx: &mut App) {
     let selection_modifier = if cfg!(target_os = "macos") {
@@ -225,6 +240,7 @@ pub struct Input {
     selection: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
+    voice: Option<VoiceDraft>,
     composer_tokens: Vec<Range<usize>>,
     inline_commands: bool,
     selected_command: Option<Command>,
@@ -243,6 +259,7 @@ impl EventEmitter<Submitted> for Input {}
 impl EventEmitter<AlternateSubmitted> for Input {}
 impl EventEmitter<Changed> for Input {}
 impl EventEmitter<Rejected> for Input {}
+impl EventEmitter<VoiceEdited> for Input {}
 impl EventEmitter<CodeAction> for Input {}
 impl Focusable for Input {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -278,6 +295,7 @@ impl Input {
             selection: 0..0,
             reversed: false,
             marked: None,
+            voice: None,
             composer_tokens: Vec::new(),
             inline_commands: false,
             selected_command: None,
@@ -547,10 +565,119 @@ impl Input {
         self.selection = self.content.len()..self.content.len();
         self.reversed = false;
         self.marked = None;
+        if self.voice.take().is_some() {
+            cx.emit(VoiceEdited);
+        }
         self.scroll_x = px(0.);
         self.scroll_y = px(0.);
         cx.emit(Changed);
         cx.notify();
+    }
+    /// A dictation fills the field.
+    pub(crate) fn voice_active(&self) -> bool {
+        self.voice.is_some()
+    }
+    /// Starts a dictation at the cursor; dictated words replace a selection.
+    pub(crate) fn begin_voice(&mut self, cx: &mut Context<Self>) {
+        if self.voice.is_some() || self.read_only {
+            return;
+        }
+        let before = (self.content.clone(), self.selection.clone());
+        let range = self.clip_range(self.selection.clone());
+        self.marked = None;
+        self.voice = Some(VoiceDraft {
+            before,
+            range: range.clone(),
+            settled: 0,
+            level: 0.,
+        });
+        self.write_voice(String::new(), 0, cx);
+    }
+    /// The dictated words so far; the first `settled` bytes no longer change.
+    pub(crate) fn set_voice_words(&mut self, words: &str, settled: usize, cx: &mut Context<Self>) {
+        if self.voice.is_some() {
+            self.write_voice(words.trim().to_owned(), settled, cx);
+        }
+    }
+    /// The microphone's level, for the caret.
+    pub(crate) fn set_voice_level(&mut self, level: f32, cx: &mut Context<Self>) {
+        if let Some(voice) = &mut self.voice
+            && (voice.level - level).abs() > 0.01
+        {
+            voice.level = level;
+            cx.notify();
+        }
+    }
+    /// Ends the dictation and keeps its words. Gives the words.
+    pub(crate) fn finish_voice(&mut self, cx: &mut Context<Self>) -> String {
+        let Some(voice) = self.voice.take() else {
+            return String::new();
+        };
+        let words = self.content[self.clip_range(voice.range)].trim().to_owned();
+        cx.emit(Changed);
+        cx.notify();
+        words
+    }
+    /// Ends the dictation and puts the field back as it was before it.
+    pub(crate) fn cancel_voice(&mut self, cx: &mut Context<Self>) {
+        let Some(voice) = self.voice.take() else {
+            return;
+        };
+        let (content, selection) = voice.before;
+        self.content = content;
+        self.lines.clear();
+        self.selection = self.clip_range(selection);
+        self.reversed = false;
+        cx.emit(Changed);
+        cx.notify();
+    }
+    /// Puts `words` in the dictation's range, with a space on each side
+    /// where a word would touch the text around it.
+    fn write_voice(&mut self, words: String, settled: usize, cx: &mut Context<Self>) {
+        let Some(voice) = &self.voice else { return };
+        let range = self.clip_range(voice.range.clone());
+        let before = &self.content[..range.start];
+        let after = &self.content[range.end..];
+        let lead = if !words.is_empty()
+            && before
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace())
+        {
+            " "
+        } else {
+            ""
+        };
+        let trail = if !words.is_empty() && after.chars().next().is_some_and(|c| !c.is_whitespace())
+        {
+            " "
+        } else {
+            ""
+        };
+        let text = bounded(
+            &format!("{lead}{words}{trail}"),
+            MAX_BYTES.saturating_sub(self.content.len() - range.len()),
+        )
+        .to_owned();
+        self.manual_scroll = false;
+        self.reveal_pending = self.reveal_in_parent;
+        self.content = format!("{before}{text}{after}").into();
+        self.lines.clear();
+        let end = range.start + lead.len() + words.len().min(text.len().saturating_sub(lead.len()));
+        self.selection = end..end;
+        self.reversed = false;
+        if let Some(voice) = &mut self.voice {
+            voice.range = range.start..range.start + text.len();
+            voice.settled = (lead.len() + settled).min(text.len());
+        }
+        cx.emit(Changed);
+        cx.notify();
+    }
+    /// A typed edit ends a dictation; its words stay.
+    fn voice_edited(&mut self, cx: &mut Context<Self>) {
+        if self.voice.take().is_some() {
+            cx.emit(VoiceEdited);
+        }
     }
     pub fn is_composing(&self) -> bool {
         self.marked.is_some()
@@ -1280,6 +1407,7 @@ impl EntityInputHandler for Input {
         if self.read_only {
             return;
         }
+        self.voice_edited(cx);
         self.manual_scroll = false;
         self.reveal_pending = self.reveal_in_parent;
         let mut r = self.replacement_range(r);
@@ -1368,6 +1496,7 @@ impl EntityInputHandler for Input {
         if self.read_only {
             return;
         }
+        self.voice_edited(cx);
         self.manual_scroll = false;
         self.reveal_pending = self.reveal_in_parent;
         let r = self.replacement_range(r);
@@ -1531,6 +1660,15 @@ impl Element for InputElement {
         w: &mut Window,
         cx: &mut App,
     ) -> PaintState {
+        // A dictation's words shimmer on the shared clock.
+        let shimmer = if self.input.read(cx).voice.is_some() {
+            if !cx.reduce_motion() {
+                crate::pulse::request(crate::pulse::Rate::Smooth, w, cx);
+            }
+            crate::pulse::elapsed(cx).as_secs_f32()
+        } else {
+            0.
+        };
         let i = self.input.read(cx);
         let style = w.text_style();
         let placeholder = i.content.is_empty();
@@ -1573,6 +1711,17 @@ impl Element for InputElement {
             .marked
             .as_ref()
             .map(|range| to_display(range.start)..to_display(range.end));
+        // A dictation's words that may still change show dimmed, with a
+        // shimmer that runs through them.
+        let unsettled = i
+            .voice
+            .as_ref()
+            .filter(|_| !placeholder)
+            .map(|voice| {
+                let start = i.clip_offset(voice.range.start + voice.settled);
+                to_display(start)..to_display(i.clip_offset(voice.range.end))
+            })
+            .filter(|range| range.start < range.end);
         let mut boundaries = vec![0, text.len()];
         for range in highlights
             .iter()
@@ -1580,6 +1729,14 @@ impl Element for InputElement {
             .chain(marked.iter())
         {
             boundaries.extend([range.start, range.end]);
+        }
+        if let Some(range) = &unsettled {
+            boundaries.extend(
+                text[range.clone()]
+                    .char_indices()
+                    .map(|(at, _)| range.start + at)
+                    .chain([range.end]),
+            );
         }
         if let Some(command) = command {
             boundaries.extend([command.icon_range().end, command.name_range().end]);
@@ -1603,6 +1760,9 @@ impl Element for InputElement {
                     } else {
                         crate::theme::accent_color()
                     }
+                } else if let Some(range) = unsettled.as_ref().filter(|r| r.contains(&at)) {
+                    let k = (at - range.start) as f32;
+                    crate::theme::content(0.42 + 0.2 * (k * 0.45 - shimmer * 7.).sin())
                 } else {
                     run.color
                 };
@@ -1702,6 +1862,12 @@ impl Element for InputElement {
         paint_drag_listener(&self.input, w, cx);
         let i = self.input.read(cx);
         let focus = i.focus.clone();
+        // While a dictation listens, the caret is a bar that rises and falls
+        // with the voice, as in the CLI.
+        let voice_level = i
+            .voice
+            .as_ref()
+            .map(|voice| if cx.reduce_motion() { 0.6 } else { voice.level });
         let to_display = |at| state.layout.to_display(at);
         let selection = to_display(i.selection.start)..to_display(i.selection.end);
         let cursor = to_display(i.cursor());
@@ -1802,7 +1968,7 @@ impl Element for InputElement {
                             }
                         }
                     }
-                    if focus.is_focused(w)
+                    if (focus.is_focused(w) || voice_level.is_some())
                         && selection.is_empty()
                         && cursor >= base
                         && cursor <= base + line.len()
@@ -1810,10 +1976,27 @@ impl Element for InputElement {
                         let p = line
                             .position_for_index(cursor - base, line_height)
                             .unwrap_or_default();
-                        w.paint_quad(fill(
-                            Bounds::new(point(x + p.x, y + p.y), size(px(1.5), line_height)),
-                            crate::theme::content(1.),
-                        ));
+                        if let Some(level) = voice_level {
+                            let tall = line_height * (0.35 + 0.65 * level);
+                            w.paint_quad(
+                                fill(
+                                    Bounds::new(
+                                        point(
+                                            x + p.x - px(0.5),
+                                            y + p.y + (line_height - tall) / 2.,
+                                        ),
+                                        size(px(2.5), tall),
+                                    ),
+                                    crate::theme::accent_color(),
+                                )
+                                .corner_radii(px(1.25)),
+                            );
+                        } else {
+                            w.paint_quad(fill(
+                                Bounds::new(point(x + p.x, y + p.y), size(px(1.5), line_height)),
+                                crate::theme::content(1.),
+                            ));
+                        }
                     }
                 }
                 base += line.len() + 1;

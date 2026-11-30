@@ -424,6 +424,18 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "runner animation coin fun",
     ),
     (
+        "voice-dictation",
+        Section::Chat,
+        "Voice dictation",
+        "voice dictate dictation microphone mic speech talk speak option space",
+    ),
+    (
+        "voice-send-on-release",
+        Section::Chat,
+        "Send when I release",
+        "voice dictation send release submit hold talk",
+    ),
+    (
         "format-on-save",
         Section::Chat,
         "Format on save",

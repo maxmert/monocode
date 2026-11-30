@@ -71,6 +71,8 @@ cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleIconName</key><string>AppIcon</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Monocode listens to the microphone while you dictate into the composer.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Monocode turns your dictation into text with Apple's speech recognition, on this Mac.</string>
 </dict></plist>
 PLIST
 native_identity="${MONOCODE_NATIVE_SIGNING_IDENTITY:--}"
@@ -78,6 +80,6 @@ if [ "$native_identity" = - ]; then
   codesign --force --sign - "$native_bundle"
 else
   codesign --force --sign "$native_identity" --options runtime --timestamp \
-    --entitlements src-tauri/Entitlements.plist "$native_bundle"
+    --entitlements crates/monocode-gpui/Entitlements.plist "$native_bundle"
 fi
 printf 'App: %s\n' "$native_bundle"

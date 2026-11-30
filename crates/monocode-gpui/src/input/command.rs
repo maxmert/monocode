@@ -157,7 +157,10 @@ impl Input {
                 DisplayLayout::default(),
             );
         }
-        let text = if self.content.is_empty() {
+        let listening: SharedString = "Listening…".into();
+        let text = if self.content.is_empty() && self.voice_active() {
+            &listening
+        } else if self.content.is_empty() {
             &self.placeholder
         } else {
             &self.content

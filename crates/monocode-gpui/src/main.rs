@@ -96,6 +96,7 @@ mod traffic_lights;
 mod transcript;
 mod usage_footer;
 mod visuals;
+mod voice;
 #[cfg(test)]
 mod wheel_glide_tests;
 mod window_state;
@@ -433,6 +434,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             hang_watchdog::start(database.with_file_name("gpui-hangs"), cx);
             input::bind(cx);
+            voice::bind(cx);
             image_lightbox::bind(cx);
             composer_completion::bind(cx);
             file_editor::bind(cx);
