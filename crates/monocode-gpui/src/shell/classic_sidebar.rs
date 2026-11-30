@@ -277,10 +277,10 @@ impl Shell {
             self.classic_worktree_picker = None;
         }
         let sessions = self.classic_sidebar_tab == ClassicSidebarTab::Sessions;
-        let live_agents = if self.workspace.project_rail_open {
-            None
+        let (review, live_agents) = if self.workspace.project_rail_open {
+            (None, None)
         } else {
-            self.live_agents_preview(cx)
+            (self.review_preview(cx), self.live_agents_preview(cx))
         };
         div()
             .id("monocode-sidebar")
@@ -373,6 +373,7 @@ impl Shell {
                         }),
                 ),
             )
+            .children(review)
             .children(live_agents)
             .when(!self.workspace.project_rail_open, |d| {
                 d.child(self.app_update_footer(cx))

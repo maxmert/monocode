@@ -226,7 +226,9 @@ pub fn navigation_ids(entries: &[Entry], expand_collapsed: bool) -> Vec<i64> {
     ids
 }
 
-pub const REMINDER_PRESETS: [&str; 5] = [
+pub const REMINDER_PRESETS: [&str; 7] = [
+    "reminder:15m",
+    "reminder:30m",
     "reminder:1h",
     "reminder:3h",
     "reminder:evening",
@@ -238,6 +240,8 @@ pub const REMINDER_PRESETS: [&str; 5] = [
 pub fn reminder_at(preset: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
     let nine = NaiveTime::from_hms_opt(9, 0, 0)?;
     let at = match preset {
+        "reminder:15m" => return Some(now + Duration::minutes(15)),
+        "reminder:30m" => return Some(now + Duration::minutes(30)),
         "reminder:1h" => return Some(now + Duration::hours(1)),
         "reminder:3h" => return Some(now + Duration::hours(3)),
         "reminder:evening" => now.date().and_time(NaiveTime::from_hms_opt(18, 0, 0)?),
@@ -258,29 +262,25 @@ pub fn reminder_at(preset: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
 
 /// sessionReminderPresets: id, label and whether it can still be chosen.
 pub fn reminder_presets(now: NaiveDateTime) -> Vec<(&'static str, String, bool)> {
-    let clock = |hours| {
-        reminder_at(hours, now)
+    let clock = |preset| {
+        reminder_at(preset, now)
             .map(|at| at.format("%-H:%M").to_string())
             .unwrap_or_default()
     };
+    let soon =
+        |preset: &'static str, label: &str| (preset, format!("{label} ({})", clock(preset)), true);
     vec![
+        soon("reminder:15m", "In 15 minutes"),
+        soon("reminder:30m", "In 30 minutes"),
+        soon("reminder:1h", "In 1 hour"),
+        soon("reminder:3h", "In 3 hours"),
         (
-            REMINDER_PRESETS[0],
-            format!("In 1 hour ({})", clock(REMINDER_PRESETS[0])),
-            true,
-        ),
-        (
-            REMINDER_PRESETS[1],
-            format!("In 3 hours ({})", clock(REMINDER_PRESETS[1])),
-            true,
-        ),
-        (
-            REMINDER_PRESETS[2],
+            "reminder:evening",
             "This evening (18:00)".into(),
-            reminder_at(REMINDER_PRESETS[2], now).is_some(),
+            reminder_at("reminder:evening", now).is_some(),
         ),
-        (REMINDER_PRESETS[3], "Tomorrow (9:00)".into(), true),
-        (REMINDER_PRESETS[4], "Next week (Mon 9:00)".into(), true),
+        ("reminder:tomorrow", "Tomorrow (9:00)".into(), true),
+        ("reminder:next-week", "Next week (Mon 9:00)".into(), true),
     ]
 }
 
@@ -534,9 +534,26 @@ mod tests {
             reminder_at("reminder:next-week", at(2026, 10, 25, 22, 0)),
             Some(at(2026, 10, 26, 9, 0))
         );
+        assert_eq!(
+            reminder_at("reminder:15m", monday_noon),
+            Some(at(2026, 10, 19, 12, 20))
+        );
+        assert_eq!(
+            reminder_at("reminder:30m", monday_noon),
+            Some(at(2026, 10, 19, 12, 35))
+        );
         let presets = reminder_presets(at(2026, 10, 19, 19, 0));
-        assert_eq!(presets[0].1, "In 1 hour (20:00)");
-        assert!(!presets[2].2, "this evening has passed");
+        let label = |id: &str| presets.iter().find(|p| p.0 == id).unwrap();
+        assert_eq!(label("reminder:15m").1, "In 15 minutes (19:15)");
+        assert_eq!(label("reminder:30m").1, "In 30 minutes (19:30)");
+        assert_eq!(label("reminder:1h").1, "In 1 hour (20:00)");
+        assert_eq!(label("reminder:3h").1, "In 3 hours (22:00)");
+        assert!(!label("reminder:evening").2, "this evening has passed");
+        assert_eq!(
+            presets.iter().map(|p| p.0).collect::<Vec<_>>(),
+            REMINDER_PRESETS,
+            "the menu lists every preset, soonest first"
+        );
         assert_eq!(format_reminder(monday_noon), "Mon, Oct 19, 12:05");
     }
 

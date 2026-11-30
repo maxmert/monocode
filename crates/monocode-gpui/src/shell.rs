@@ -49,6 +49,7 @@ mod terminal_dock;
 mod terminal_panes;
 use terminal_panes::terminal_drag_ghost;
 mod title_tabs;
+mod unread;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_chrome;
 mod worktrees;
@@ -686,6 +687,10 @@ pub(crate) struct Shell {
     github_star: github_star::State,
     quick: crate::quick_composer::Controller,
     unseen_finished: HashSet<i64>,
+    /// The open session the user marked unread: it waits in Review until
+    /// the user goes to another session and comes back.
+    unread_kept: Option<i64>,
+    review_expanded: bool,
     archiving: HashSet<i64>,
     archive_shortcut_held: bool,
     /// Editors offered by a project's "Open in editor"; `None` while scanning.
@@ -913,6 +918,8 @@ impl Shell {
         });
         let metadata: Vec<_> = summaries.iter().map(|s| (s.id, s.cwd.clone())).collect();
         let workspace = Workspace::restore(saved.as_deref(), &metadata, &cwd);
+        // The sessions that waited in Review before the restart wait on.
+        let unread: HashSet<i64> = workspace.unread.keys().copied().collect();
         monocode_core::cli::initialize(&workspace.preferences.binary_paths);
         let latest_state = Arc::new(Mutex::new(serde_json::to_string(&workspace).unwrap()));
         let quit_state = latest_state.clone();
@@ -1077,7 +1084,9 @@ impl Shell {
             notification_state,
             github_star: Default::default(),
             quick: Default::default(),
-            unseen_finished: HashSet::new(),
+            unseen_finished: unread,
+            unread_kept: None,
+            review_expanded: false,
             archiving: HashSet::new(),
             archive_shortcut_held: false,
             external_editors: None,
@@ -1501,20 +1510,27 @@ impl Shell {
         };
         let session = view.read(cx);
         let busy = session.responding();
+        let stopping = session.busy;
+        let archived = session.summary.archived;
+        let attention = session.needs_approval();
+        let provider = session.summary.provider.clone();
         let focused = !self.app_view_open() && self.workspace.active == Some(id);
         if busy {
             self.busy_sessions.insert(id);
-            self.unseen_finished.remove(&id);
-        } else if session.busy {
+            self.set_unread(id, false, cx);
+        } else if stopping {
             // Explicit cancellation is already idle in the UI. The worker is
             // only finishing its save, so it must not announce a completed turn.
             self.busy_sessions.remove(&id);
-            self.unseen_finished.remove(&id);
-        } else if self.busy_sessions.remove(&id) && !focused && !session.summary.archived {
-            self.unseen_finished.insert(id);
+            self.set_unread(id, false, cx);
+        } else if self.busy_sessions.remove(&id) && !focused && !archived {
+            // The turn ended while the user looked elsewhere: it waits in
+            // Review.
+            self.set_unread(id, true, cx);
         }
-        if focused || session.summary.archived {
-            self.unseen_finished.remove(&id);
+        // An open session is read, unless the user just marked it unread.
+        if (focused && self.unread_kept != Some(id)) || archived {
+            self.set_unread(id, false, cx);
         }
         let state = if busy {
             MarkState::Working
@@ -1524,13 +1540,11 @@ impl Shell {
             MarkState::Idle
         };
         // A blocked turn is still busy, but the tab asks for attention first.
-        let attention = session.needs_approval();
         let tab_state = if attention {
             MarkState::Attention
         } else {
             state
         };
-        let provider = session.summary.provider.clone();
         self.session_marks[&id].update(cx, |mark, cx| mark.set(&provider, state, cx));
         self.tab_marks[&id].update(cx, |mark, cx| mark.set(&provider, tab_state, cx));
     }
@@ -4300,6 +4314,10 @@ impl Shell {
         self.leave_app_search(cx);
         self.close_preview(cx);
         self.dismiss_due_reminder(id, cx);
+        // A session kept unread waits on once the user goes elsewhere.
+        if self.unread_kept != Some(id) {
+            self.unread_kept = None;
+        }
         let Some(view) = self.ensure_session(id, cx) else {
             return;
         };
@@ -5528,6 +5546,15 @@ impl Shell {
                     self.session_summaries.contains_key(id)
                         && self.session_metadata(*id, cx).summary.has_messages
                 }) {
+                    // Read state and reminders, as the sidebar row has them.
+                    let mut later: Vec<MenuItem> = Vec::new();
+                    later.extend(self.unread_menu_item(&[id], true, cx));
+                    later.push(self.reminder_menu("Remind Me"));
+                    if self.reminders.iter().any(|r| r.session_id == id) {
+                        later.push(MenuAction::new("reminder:cancel", "Cancel Reminder").into());
+                    }
+                    later.push(MenuItem::Separator);
+                    items.splice(2..2, later);
                     items.extend([
                         MenuItem::Separator,
                         MenuAction::new(
@@ -5907,9 +5934,16 @@ impl Shell {
             }
             MenuTarget::SessionFilter => self.change_session_filter(action, cx),
             MenuTarget::SidebarOptions => self.change_sidebar_option(action, cx),
-            MenuTarget::Tab(id) => {
-                self.run_title_tab_menu(TitleTab::Session(id), action, window, cx)
-            }
+            // The tab's own session, not the sidebar's selection.
+            MenuTarget::Tab(id) => match action {
+                "unread" => self.mark_unread(&[id], cx),
+                "read" => self.mark_read(&[id], cx),
+                "reminder:cancel" => self.cancel_reminders(&[id], cx),
+                preset if preset.starts_with("reminder:") => {
+                    self.set_reminder(vec![id], preset, cx)
+                }
+                _ => self.run_title_tab_menu(TitleTab::Session(id), action, window, cx),
+            },
             MenuTarget::MonoTab(id) => {
                 self.run_title_tab_menu(self.mono_tab(id), action, window, cx)
             }
@@ -6817,6 +6851,7 @@ impl Shell {
             return self.classic_sidebar(cx);
         }
         self.refresh_sidebar_structure(cx);
+        let review = self.review_preview(cx);
         let live_agents = self.live_agents_preview(cx);
         div()
             .id("monocode-sidebar")
@@ -6975,6 +7010,7 @@ impl Shell {
                                 ),
                         )
                         .child(self.virtual_sidebar(cx))
+                        .children(review)
                         .children(live_agents)
                         .child(self.app_update_footer(cx))
                         // The Focused layout has no project rail footer to hold it.

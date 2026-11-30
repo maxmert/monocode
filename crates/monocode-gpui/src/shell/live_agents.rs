@@ -1,12 +1,12 @@
-//! LiveAgentsPreview.tsx: the sidebar's card of working and unseen finished
-//! sessions, across every project.
+//! LiveAgentsPreview.tsx: the sidebar's card of working sessions, across
+//! every project. A finished session waits in the Review card above it (see
+//! [`super::unread`]).
 use super::*;
 
 const LIVE_AGENT_MIN: usize = 2;
 const LIVE_AGENT_CAP: usize = 4;
-// Tailwind amber-400 and emerald-400.
+// Tailwind amber-400.
 const AMBER: u32 = 0xfbbf24;
-const EMERALD: u32 = 0x34d399;
 
 struct LiveAgent {
     id: i64,
@@ -15,9 +15,7 @@ struct LiveAgent {
     title: String,
     activity: String,
     started_at: Option<u64>,
-    duration_ms: Option<u64>,
     needs_approval: bool,
-    done: bool,
 }
 
 /// liveAgents.ts's formatLiveElapsed.
@@ -58,12 +56,10 @@ impl Shell {
             .iter()
             .filter_map(|id| {
                 let view = self.sessions.get(id)?.read(cx);
-                let done = !view.busy && self.unseen_finished.contains(id);
-                if view.summary.archived || !(view.responding() || done) {
+                if view.summary.archived || !view.responding() {
                     return None;
                 }
-                let (tool, started_at, duration_ms) =
-                    view.transcript.read(cx).live_turn(&view.summary.cwd);
+                let (tool, started_at, _) = view.transcript.read(cx).live_turn(&view.summary.cwd);
                 let needs_approval = view.needs_approval();
                 Some(LiveAgent {
                     id: *id,
@@ -72,20 +68,16 @@ impl Shell {
                     title: view.display_title(),
                     activity: if needs_approval {
                         "Need approval".into()
-                    } else if done {
-                        "Done".into()
                     } else {
                         tool.unwrap_or_else(|| "Working".into())
                     },
                     started_at,
-                    duration_ms: duration_ms.filter(|_| done),
                     needs_approval,
-                    done,
                 })
             })
             .collect();
-        // compareLiveAgents: approvals first, finished last, then oldest first.
-        agents.sort_by_key(|a| (!a.needs_approval, a.done, a.started_at.unwrap_or(u64::MAX)));
+        // compareLiveAgents: approvals first, then oldest first.
+        agents.sort_by_key(|a| (!a.needs_approval, a.started_at.unwrap_or(u64::MAX)));
         agents
     }
 
@@ -99,12 +91,11 @@ impl Shell {
         };
         let shown = agents.len() >= LIVE_AGENT_MIN;
         self.live_marks
-            .retain(|id, _| shown && agents.iter().any(|a| a.id == *id && !a.done));
-        let ticking = shown && agents.iter().any(|a| !a.done && a.started_at.is_some());
+            .retain(|id, _| shown && agents.iter().any(|a| a.id == *id));
+        let ticking = shown && agents.iter().any(|a| a.started_at.is_some());
         let now = monocode_core::time::now_ms();
         self.live_next_change = agents
             .iter()
-            .filter(|a| !a.done)
             .filter_map(|a| a.started_at)
             .map(|at| next_label_change(now.saturating_sub(at)))
             .min()
@@ -260,22 +251,14 @@ impl Shell {
     ) -> AnyElement {
         let id = agent.id;
         let project = self.project_label(&agent.cwd);
-        let elapsed = if agent.done {
-            agent.duration_ms.map(live_elapsed)
-        } else {
-            agent
-                .started_at
-                .map(|at| live_elapsed(now.saturating_sub(at)))
-        };
+        let elapsed = agent
+            .started_at
+            .map(|at| live_elapsed(now.saturating_sub(at)));
         let selected = self.selected_sessions.contains(&id)
             || (self.workspace.active == Some(id) && !self.mono_active(cx));
         let status: AnyElement = if agent.needs_approval {
             icon("alert-circle", 12.)
                 .text_color(rgb(AMBER))
-                .into_any_element()
-        } else if agent.done {
-            icon("check", 12.)
-                .text_color(rgb(EMERALD))
                 .into_any_element()
         } else {
             let provider = agent.provider.clone();
@@ -355,8 +338,6 @@ impl Shell {
                     .line_height(px(14.))
                     .text_color(if agent.needs_approval {
                         rgb(AMBER).into()
-                    } else if agent.done {
-                        rgb(EMERALD).into()
                     } else {
                         content(0.5)
                     })

@@ -461,15 +461,10 @@ impl Shell {
                 .into(),
             ]);
         }
+        // Read state beside the reminder: both decide when it waits in Review.
+        items.extend(self.unread_menu_item(&ids, false, cx));
         items.extend([
-            MenuAction::new("reminder", "Remind me")
-                .submenu(
-                    reminder_presets(Local::now().naive_local())
-                        .into_iter()
-                        .map(|(id, label, enabled)| MenuAction::new(id, label).disabled(!enabled))
-                        .collect(),
-                )
-                .into(),
+            self.reminder_menu("Remind me"),
             MenuItem::Separator,
             MenuAction::new("folder-new", "New folder").into(),
         ]);
@@ -553,39 +548,10 @@ impl Shell {
             }
             "rename" => self.start_rename(RenameTarget::Session(id), window, cx),
             "link-work-item" => self.open_link_dialog(id, window, cx),
-            "reminder:cancel" => {
-                let occurrences: Vec<_> = self
-                    .reminders
-                    .iter()
-                    .filter(|reminder| ids.contains(&reminder.session_id))
-                    .map(|reminder| (reminder.session_id, reminder.due_at))
-                    .collect();
-                for (id, due_at) in occurrences {
-                    self.clear_notification_reminder(id, due_at, cx);
-                }
-                self.invalidate_chrome(cx);
-            }
-            preset if preset.starts_with("reminder:") => {
-                let Some(due_at) =
-                    reminder_at(preset, Local::now().naive_local()).and_then(local_ms)
-                else {
-                    return;
-                };
-                self.reminders.retain(|r| !ids.contains(&r.session_id));
-                self.reminders.extend(ids.iter().map(|id| Reminder {
-                    session_id: *id,
-                    due_at,
-                    fired_at: None,
-                }));
-                let project = self.workspace.project.clone();
-                if let Some(groups) = self.groups.get_mut(&project) {
-                    groups.reminders_collapsed = false;
-                }
-                self.update_groups(cx, |_| {});
-                self.store_write("set the reminder", cx, move |s| {
-                    s.set_reminders(&ids, due_at)
-                });
-            }
+            "unread" => self.mark_unread(&ids, cx),
+            "read" => self.mark_read(&ids, cx),
+            "reminder:cancel" => self.cancel_reminders(&ids, cx),
+            preset if preset.starts_with("reminder:") => self.set_reminder(ids, preset, cx),
             "folder-new" => {
                 let folder = format!("{:x}", monocode_core::time::now_ms() ^ ((id as u64) << 40));
                 self.update_groups(cx, |groups| {
@@ -665,6 +631,61 @@ impl Shell {
     }
 
     /// Opening a session whose reminder is due dismisses it.
+    /// The "Remind me" submenu, with the presets that can still be chosen.
+    pub(super) fn reminder_menu(&self, label: &str) -> MenuItem {
+        MenuAction::new("reminder", label)
+            .submenu(
+                reminder_presets(Local::now().naive_local())
+                    .into_iter()
+                    .map(|(id, label, enabled)| MenuAction::new(id, label).disabled(!enabled))
+                    .collect(),
+            )
+            .into()
+    }
+
+    /// Reminds the user of the sessions at `preset`. Until then they leave
+    /// Review; when it comes, they wait there again.
+    pub(super) fn set_reminder(&mut self, ids: Vec<i64>, preset: &str, cx: &mut Context<Self>) {
+        let Some(due_at) = reminder_at(preset, Local::now().naive_local()).and_then(local_ms)
+        else {
+            return;
+        };
+        self.reminders.retain(|r| !ids.contains(&r.session_id));
+        self.reminders.extend(ids.iter().map(|id| Reminder {
+            session_id: *id,
+            due_at,
+            fired_at: None,
+        }));
+        for &id in &ids {
+            if self.unread_kept == Some(id) {
+                self.unread_kept = None;
+            }
+            self.set_unread(id, false, cx);
+            self.refresh_session_mark(id, cx);
+        }
+        let project = self.workspace.project.clone();
+        if let Some(groups) = self.groups.get_mut(&project) {
+            groups.reminders_collapsed = false;
+        }
+        self.update_groups(cx, |_| {});
+        self.store_write("set the reminder", cx, move |s| {
+            s.set_reminders(&ids, due_at)
+        });
+    }
+
+    pub(super) fn cancel_reminders(&mut self, ids: &[i64], cx: &mut Context<Self>) {
+        let occurrences: Vec<_> = self
+            .reminders
+            .iter()
+            .filter(|reminder| ids.contains(&reminder.session_id))
+            .map(|reminder| (reminder.session_id, reminder.due_at))
+            .collect();
+        for (id, due_at) in occurrences {
+            self.clear_notification_reminder(id, due_at, cx);
+        }
+        self.invalidate_chrome(cx);
+    }
+
     pub(super) fn dismiss_due_reminder(&mut self, id: i64, cx: &mut Context<Self>) {
         let now = monocode_core::time::now_ms();
         let Some(due) = self
@@ -840,6 +861,7 @@ impl Shell {
         self.order.retain(|s| *s != id);
         self.busy_sessions.remove(&id);
         self.unseen_finished.remove(&id);
+        self.workspace.unread.remove(&id);
         self.selected_sessions.remove(&id);
         self.reminders.retain(|r| r.session_id != id);
         self.workspace.project_focus.retain(|_, s| *s != id);

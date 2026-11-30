@@ -101,6 +101,10 @@ pub(crate) struct Workspace {
     pub sidebar_automations_visible: bool,
     pub sidebar_inbox_visible: bool,
     pub sidebar_activity_visible: bool,
+    /// Sessions waiting in the sidebar's Review card, and when each came
+    /// in (Unix milliseconds): a finished turn the user has not opened, or
+    /// a session the user marked unread.
+    pub unread: std::collections::BTreeMap<i64, u64>,
     /// The inset right panel: open state, tab, width and tab order.
     pub right_panel_open: bool,
     pub right_panel_tab: crate::right_panel::RightTab,
@@ -331,6 +335,7 @@ impl Default for Workspace {
             sidebar_automations_visible: true,
             sidebar_inbox_visible: true,
             sidebar_activity_visible: true,
+            unread: Default::default(),
             right_panel_open: false,
             right_panel_tab: Default::default(),
             right_panel_width: crate::right_panel::WIDTH_DEFAULT,
@@ -472,6 +477,7 @@ impl Workspace {
             appearance.normalize();
         }
         let mut known: HashSet<_> = sessions.iter().map(|s| s.0).collect();
+        state.unread.retain(|id, _| known.contains(id));
         state.review_owners.retain(|id, owner| {
             *id < 0
                 && known.contains(owner)
