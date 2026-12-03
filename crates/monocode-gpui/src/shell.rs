@@ -755,6 +755,9 @@ pub(crate) struct Shell {
     /// confirmation fades.
     preview_copied: Option<(i64, &'static str)>,
     preview_copied_reset: Option<gpui::Task<()>>,
+    /// The pull requests and issues whose titles the hover cards asked
+    /// `gh` for. A failed request stays here, so a hover does not ask again.
+    work_item_loads: HashSet<crate::github_items::Key>,
     preview_close: Option<gpui::Task<()>>,
     preview_open: Option<gpui::Task<()>>,
     sidebar_last_scroll: Option<std::time::Instant>,
@@ -1141,6 +1144,7 @@ impl Shell {
             session_preview: None,
             preview_copied: None,
             preview_copied_reset: None,
+            work_item_loads: HashSet::new(),
             preview_close: None,
             preview_open: None,
             sidebar_last_scroll: None,
@@ -6079,6 +6083,9 @@ impl Shell {
                     anchor,
                     surface: AnchorSlot::default(),
                 });
+                // An open conversation's card needs the title too, so this
+                // comes before the early return below.
+                this.load_work_item_title(id, cx);
                 this.sidebar_frame.update(cx, |_, cx| cx.notify());
                 // An already-open conversation has its own live metadata.
                 (!this.sessions.contains_key(&id)).then(|| this.store.clone())

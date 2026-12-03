@@ -7,7 +7,8 @@
 //! they wait across a restart; a due reminder is saved with the reminder.
 //!
 //! The code says "unread" because the app has a review pane already; the
-//! card says "Review".
+//! card says "Review". A click on its head folds it to one chip for each
+//! project, as the Working card does.
 use super::*;
 
 const REVIEW_CAP: usize = 4;
@@ -173,6 +174,44 @@ impl Shell {
             return None;
         }
         let count = waiting.len();
+        let collapsed = self.workspace.review_collapsed;
+        let head = self.activity_head(
+            "review",
+            "Review",
+            rgb(TEAL).into(),
+            false,
+            count,
+            false,
+            collapsed,
+            |this| this.workspace.review_collapsed = !this.workspace.review_collapsed,
+            cx,
+        );
+        let card = div()
+            .id("review-card")
+            .debug_selector(|| "sidebar-review-card".into())
+            .role(Role::Group)
+            .aria_label(format!(
+                "Review, {count} {}",
+                if count == 1 { "session" } else { "sessions" }
+            ))
+            .flex_shrink_0()
+            .px_2()
+            .pb_2();
+        if collapsed {
+            let counts = self.project_counts(waiting.iter().map(|w| (w.id, w.cwd.clone(), false)));
+            let chips = self.project_chips("review", "to review", counts, cx);
+            return Some(
+                card.child(
+                    div()
+                        .overflow_hidden()
+                        .rounded_lg()
+                        .bg(content(0.05))
+                        .child(head)
+                        .child(chips),
+                )
+                .into_any(),
+            );
+        }
         let extra = count.saturating_sub(REVIEW_CAP);
         let expanded = self.review_expanded;
         let now = monocode_core::time::now_ms();
@@ -182,106 +221,66 @@ impl Shell {
             .map(|item| self.review_card(item, now, cx))
             .collect();
         Some(
-            div()
-                .id("review-card")
-                .debug_selector(|| "sidebar-review-card".into())
-                .role(Role::Group)
-                .aria_label(format!(
-                    "Review, {count} {}",
-                    if count == 1 { "session" } else { "sessions" }
-                ))
-                .flex_shrink_0()
-                .px_2()
-                .pb_2()
-                .child(
-                    div()
-                        .overflow_hidden()
-                        .rounded_lg()
-                        .bg(content(0.05))
-                        .child(
+            card.child(
+                div()
+                    .overflow_hidden()
+                    .rounded_lg()
+                    .bg(content(0.05))
+                    .child(head)
+                    .child(
+                        div()
+                            .id("review-list")
+                            .flex()
+                            .flex_col()
+                            .gap_px()
+                            .px_1()
+                            .when(extra == 0, |d| d.pb_1())
+                            .when(expanded, |d| d.max_h(px(360.)).overflow_y_scroll())
+                            .children(cards),
+                    )
+                    .when(extra > 0, |d| {
+                        d.child(
                             div()
+                                .id("review-more")
+                                .group("review-more")
+                                .role(Role::Button)
+                                .aria_expanded(expanded)
+                                .cursor_pointer()
+                                .w_full()
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .px(px(14.))
+                                .justify_center()
+                                .gap_1()
+                                .px_2()
                                 .py_1p5()
+                                .text_size(px(11.))
+                                .text_color(content(0.5))
+                                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
                                 .child(
-                                    div()
-                                        .size(px(6.))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(rgb(TEAL)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(content(0.5))
-                                        .child("Review"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(content(0.4))
-                                        .child(count.to_string()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("review-list")
-                                .flex()
-                                .flex_col()
-                                .gap_px()
-                                .px_1()
-                                .when(extra == 0, |d| d.pb_1())
-                                .when(expanded, |d| d.max_h(px(360.)).overflow_y_scroll())
-                                .children(cards),
-                        )
-                        .when(extra > 0, |d| {
-                            d.child(
-                                div()
-                                    .id("review-more")
-                                    .group("review-more")
-                                    .role(Role::Button)
-                                    .aria_expanded(expanded)
-                                    .cursor_pointer()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_1()
-                                    .px_2()
-                                    .py_1p5()
-                                    .text_size(px(11.))
-                                    .text_color(content(0.5))
-                                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                                    .child(
-                                        icon(
-                                            if expanded {
-                                                "chevron-up"
-                                            } else {
-                                                "chevron-down"
-                                            },
-                                            12.,
-                                        )
-                                        .text_color(content(0.5))
-                                        .group_hover("review-more", |s| s.text_color(content(1.))),
+                                    icon(
+                                        if expanded {
+                                            "chevron-up"
+                                        } else {
+                                            "chevron-down"
+                                        },
+                                        12.,
                                     )
-                                    .child(if expanded {
-                                        "Show less".to_owned()
-                                    } else {
-                                        format!("{extra} more")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.review_expanded = !this.review_expanded;
-                                        this.notify_sidebar(cx);
-                                    })),
-                            )
-                        }),
-                )
-                .into_any(),
+                                    .text_color(content(0.5))
+                                    .group_hover("review-more", |s| s.text_color(content(1.))),
+                                )
+                                .child(if expanded {
+                                    "Show less".to_owned()
+                                } else {
+                                    format!("{extra} more")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.review_expanded = !this.review_expanded;
+                                    this.notify_sidebar(cx);
+                                })),
+                        )
+                    }),
+            )
+            .into_any(),
         )
     }
 
@@ -368,11 +367,7 @@ impl Shell {
                     .child(div().flex_shrink_0().child(when)),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.selected_sessions.clear();
-                this.selection_anchor = Some(id);
-                this.open(id, window, cx);
-                this.invalidate_chrome(cx);
-                cx.notify();
+                this.open_from_card(id, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -617,6 +612,44 @@ mod tests {
         assert!(
             visual
                 .debug_bounds(selector(format!("review-session-{a}")))
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn a_folded_review_card_stays_folded_when_a_session_comes_back(cx: &mut TestAppContext) {
+        let (window, a, b) = super::super::tests::window(cx);
+        finish_in_background(window, a, cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let head = visual.debug_bounds("review-head").unwrap();
+        visual.simulate_click(head.center(), Default::default());
+        visual.run_until_parked();
+        assert!(
+            visual
+                .debug_bounds(selector(format!("review-session-{a}")))
+                .is_none(),
+            "a folded card shows no rows"
+        );
+        let chip = visual
+            .debug_bounds("review-project:/work/another-project")
+            .expect("a chip for another-project");
+        // A click on the chip opens session a, and it leaves Review.
+        visual.simulate_click(chip.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-review-card").is_none());
+        // Session a waits again: the card comes back folded.
+        window
+            .update(visual, |shell, window, cx| {
+                shell.open(b, window, cx);
+                shell.run_menu(MenuTarget::Session(a), "unread", None, window, cx);
+                assert!(shell.workspace.review_collapsed);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(
+            visual
+                .debug_bounds("review-project:/work/another-project")
                 .is_some()
         );
     }

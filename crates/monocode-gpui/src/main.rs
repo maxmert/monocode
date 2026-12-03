@@ -32,6 +32,7 @@ mod git_cache;
 mod git_graph;
 mod git_picker;
 mod git_status;
+mod github_items;
 mod gpu_trim;
 #[cfg(target_os = "macos")]
 mod hang_watchdog;

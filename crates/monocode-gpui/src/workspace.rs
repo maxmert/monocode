@@ -101,6 +101,10 @@ pub(crate) struct Workspace {
     pub sidebar_automations_visible: bool,
     pub sidebar_inbox_visible: bool,
     pub sidebar_activity_visible: bool,
+    /// The sidebar's Working and Review cards are folded to one chip for
+    /// each project.
+    pub working_collapsed: bool,
+    pub review_collapsed: bool,
     /// Sessions waiting in the sidebar's Review card, and when each came
     /// in (Unix milliseconds): a finished turn the user has not opened, or
     /// a session the user marked unread.
@@ -335,6 +339,8 @@ impl Default for Workspace {
             sidebar_automations_visible: true,
             sidebar_inbox_visible: true,
             sidebar_activity_visible: true,
+            working_collapsed: false,
+            review_collapsed: false,
             unread: Default::default(),
             right_panel_open: false,
             right_panel_tab: Default::default(),

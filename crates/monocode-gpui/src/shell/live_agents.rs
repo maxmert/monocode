@@ -1,9 +1,13 @@
 //! LiveAgentsPreview.tsx: the sidebar's card of working sessions, across
 //! every project. A finished session waits in the Review card above it (see
 //! [`super::unread`]).
+//!
+//! A click on a card's head folds the card. A folded card shows one chip for
+//! each project: the project's mark and its count. For example, "monocode 2"
+//! tells that two sessions work in monocode.
 use super::*;
+use gpui::{ElementId, Hsla};
 
-const LIVE_AGENT_MIN: usize = 2;
 const LIVE_AGENT_CAP: usize = 4;
 // Tailwind amber-400.
 const AMBER: u32 = 0xfbbf24;
@@ -16,6 +20,16 @@ struct LiveAgent {
     activity: String,
     started_at: Option<u64>,
     needs_approval: bool,
+}
+
+/// A project in a folded activity card: how many of the card's sessions it
+/// has, and the first of them, which a click on its chip opens.
+pub(super) struct ProjectCount {
+    cwd: String,
+    count: usize,
+    first: i64,
+    /// One of its sessions needs approval.
+    alert: bool,
 }
 
 /// liveAgents.ts's formatLiveElapsed.
@@ -89,10 +103,14 @@ impl Shell {
         } else {
             Vec::new()
         };
-        let shown = agents.len() >= LIVE_AGENT_MIN;
+        // One working session is enough: it can work in a project that is not open.
+        let shown = !agents.is_empty();
+        let collapsed = self.workspace.working_collapsed;
+        // A folded card shows no rows, so it needs no spinners and no clock.
+        let rows = shown && !collapsed;
         self.live_marks
-            .retain(|id, _| shown && agents.iter().any(|a| a.id == *id));
-        let ticking = shown && agents.iter().any(|a| a.started_at.is_some());
+            .retain(|id, _| rows && agents.iter().any(|a| a.id == *id));
+        let ticking = rows && agents.iter().any(|a| a.started_at.is_some());
         let now = monocode_core::time::now_ms();
         self.live_next_change = agents
             .iter()
@@ -128,119 +146,301 @@ impl Shell {
             return None;
         }
         let count = agents.len();
+        let alert = agents.iter().any(|a| a.needs_approval);
+        let head = self.activity_head(
+            "live-agents",
+            "Working",
+            accent_color(),
+            true,
+            count,
+            collapsed && alert,
+            collapsed,
+            |this| this.workspace.working_collapsed = !this.workspace.working_collapsed,
+            cx,
+        );
+        let card = div()
+            .id("live-agents")
+            .debug_selector(|| "sidebar-activity-card".into())
+            .role(Role::Group)
+            .aria_label(format!("{count} working agents"))
+            .flex_shrink_0()
+            .px_2()
+            .when(self.workspace.boxy_layout(), |d| d.pb_2());
+        if collapsed {
+            let counts = self.project_counts(
+                agents
+                    .iter()
+                    .map(|a| (a.id, a.cwd.clone(), a.needs_approval)),
+            );
+            let chips = self.project_chips("live-agents", "working", counts, cx);
+            return Some(
+                card.child(
+                    div()
+                        .overflow_hidden()
+                        .rounded_lg()
+                        .bg(content(0.05))
+                        .child(head)
+                        .child(chips),
+                )
+                .into_any(),
+            );
+        }
         let extra = count.saturating_sub(LIVE_AGENT_CAP);
         let expanded = self.live_agents_expanded;
-        let now = monocode_core::time::now_ms();
         let cards: Vec<_> = agents
             .into_iter()
             .take(if expanded { count } else { LIVE_AGENT_CAP })
             .map(|agent| self.live_agent_card(agent, now, cx))
             .collect();
         Some(
-            div()
-                .id("live-agents")
-                .debug_selector(|| "sidebar-activity-card".into())
-                .role(Role::Group)
-                .aria_label(format!("{count} working agents"))
-                .flex_shrink_0()
-                .px_2()
-                .when(self.workspace.boxy_layout(), |d| d.pb_2())
-                .child(
-                    div()
-                        .overflow_hidden()
-                        .rounded_lg()
-                        .bg(content(0.05))
-                        .child(
+            card.child(
+                div()
+                    .overflow_hidden()
+                    .rounded_lg()
+                    .bg(content(0.05))
+                    .child(head)
+                    .child(
+                        div()
+                            .id("live-agents-list")
+                            .flex()
+                            .flex_col()
+                            .gap_px()
+                            .px_1()
+                            .when(extra == 0, |d| d.pb_1())
+                            .when(expanded, |d| d.max_h(px(360.)).overflow_y_scroll())
+                            .children(cards),
+                    )
+                    .when(extra > 0, |d| {
+                        d.child(
                             div()
+                                .id("live-agents-more")
+                                .group("live-agents-more")
+                                .role(Role::Button)
+                                .aria_expanded(expanded)
+                                .cursor_pointer()
+                                .w_full()
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .px(px(14.))
+                                .justify_center()
+                                .gap_1()
+                                .px_2()
                                 .py_1p5()
+                                .text_size(px(11.))
+                                .text_color(content(0.5))
+                                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
                                 .child(
-                                    div()
-                                        .size(px(6.))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(accent_color())
-                                        .shadow(vec![
-                                            BoxShadow::new(px(0.), px(0.), accent_color())
-                                                .blur_radius(px(8.)),
-                                        ]),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(content(0.5))
-                                        .child("Working"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(content(0.4))
-                                        .child(count.to_string()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("live-agents-list")
-                                .flex()
-                                .flex_col()
-                                .gap_px()
-                                .px_1()
-                                .when(extra == 0, |d| d.pb_1())
-                                .when(expanded, |d| d.max_h(px(360.)).overflow_y_scroll())
-                                .children(cards),
-                        )
-                        .when(extra > 0, |d| {
-                            d.child(
-                                div()
-                                    .id("live-agents-more")
-                                    .group("live-agents-more")
-                                    .role(Role::Button)
-                                    .aria_expanded(expanded)
-                                    .cursor_pointer()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_1()
-                                    .px_2()
-                                    .py_1p5()
-                                    .text_size(px(11.))
-                                    .text_color(content(0.5))
-                                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                                    .child(
-                                        icon(
-                                            if expanded {
-                                                "chevron-up"
-                                            } else {
-                                                "chevron-down"
-                                            },
-                                            12.,
-                                        )
-                                        .text_color(content(0.5))
-                                        .group_hover("live-agents-more", |s| {
-                                            s.text_color(content(1.))
-                                        }),
+                                    icon(
+                                        if expanded {
+                                            "chevron-up"
+                                        } else {
+                                            "chevron-down"
+                                        },
+                                        12.,
                                     )
-                                    .child(if expanded {
-                                        "Show less".to_owned()
-                                    } else {
-                                        format!("{extra} more")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.live_agents_expanded = !this.live_agents_expanded;
-                                        this.notify_sidebar(cx);
-                                    })),
-                            )
-                        }),
-                )
-                .into_any(),
+                                    .text_color(content(0.5))
+                                    .group_hover("live-agents-more", |s| s.text_color(content(1.))),
+                                )
+                                .child(if expanded {
+                                    "Show less".to_owned()
+                                } else {
+                                    format!("{extra} more")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.live_agents_expanded = !this.live_agents_expanded;
+                                    this.notify_sidebar(cx);
+                                })),
+                        )
+                    }),
+            )
+            .into_any(),
         )
+    }
+
+    /// The head of an activity card (Working, Review): a dot, the name and
+    /// the count. A click on it folds the card or opens it again, and the
+    /// workspace keeps the choice. `alert` shows that a session in a folded
+    /// card needs approval.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn activity_head(
+        &self,
+        card: &'static str,
+        name: &'static str,
+        dot: Hsla,
+        glow: bool,
+        count: usize,
+        alert: bool,
+        collapsed: bool,
+        toggle: fn(&mut Self),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group = format!("{card}-head");
+        div()
+            .id(ElementId::Name(group.clone().into()))
+            .debug_selector(move || format!("{card}-head"))
+            .group(group.clone())
+            .role(Role::Button)
+            .aria_label(if collapsed {
+                format!("Show the {} sessions", name.to_lowercase())
+            } else {
+                format!("Fold the {} card", name.to_lowercase())
+            })
+            .aria_expanded(!collapsed)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(14.))
+            .py_1p5()
+            .hover(|s| s.bg(content(0.04)))
+            .child(
+                div()
+                    .size(px(6.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(dot)
+                    .when(glow, |d| {
+                        d.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), dot).blur_radius(px(8.)),
+                        ])
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(content(0.5))
+                    .child(name),
+            )
+            .when(alert, |d| {
+                d.child(icon("alert-circle", 12.).text_color(rgb(AMBER)))
+            })
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(content(0.4))
+                    .child(count.to_string()),
+            )
+            .child(
+                icon(
+                    if collapsed {
+                        "chevron-right"
+                    } else {
+                        "chevron-down"
+                    },
+                    12.,
+                )
+                .text_color(content(0.4))
+                // An open card shows its chevron on hover; a folded one always.
+                .when(!collapsed, |d| {
+                    d.opacity(0.).group_hover(group, |s| s.opacity(1.))
+                }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                toggle(this);
+                this.save_state(cx);
+                this.notify_sidebar(cx);
+            }))
+            .into_any()
+    }
+
+    /// A folded card's sessions by project, in the order of the projects in
+    /// the workspace, so that a chip does not move when a count changes.
+    /// `sessions` are (id, project, needs approval), in the card's order.
+    pub(super) fn project_counts(
+        &self,
+        sessions: impl IntoIterator<Item = (i64, String, bool)>,
+    ) -> Vec<ProjectCount> {
+        let mut counts: Vec<ProjectCount> = Vec::new();
+        for (id, cwd, alert) in sessions {
+            match counts.iter_mut().find(|p| p.cwd == cwd) {
+                Some(project) => {
+                    project.count += 1;
+                    project.alert |= alert;
+                }
+                None => counts.push(ProjectCount {
+                    cwd,
+                    count: 1,
+                    first: id,
+                    alert,
+                }),
+            }
+        }
+        let projects = &self.workspace.projects;
+        counts.sort_by_key(|p| {
+            projects
+                .iter()
+                .position(|path| *path == p.cwd)
+                .unwrap_or(usize::MAX)
+        });
+        counts
+    }
+
+    /// A folded card's body: one chip for each project, with the project's
+    /// mark and its count. A click on a chip opens the project's first
+    /// session in the card. `noun` names the count, as "2 working".
+    pub(super) fn project_chips(
+        &self,
+        card: &'static str,
+        noun: &'static str,
+        counts: Vec<ProjectCount>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .px(px(10.))
+            .pb_2()
+            .children(counts.into_iter().map(|project| {
+                let first = project.first;
+                let label = self.project_label(&project.cwd);
+                let tip = format!("{label}: {} {noun}", project.count);
+                let selector = format!("{card}-project:{}", project.cwd);
+                div()
+                    .id(ElementId::Name(selector.clone().into()))
+                    .debug_selector(move || selector.clone())
+                    .role(Role::Button)
+                    .aria_label(tip.clone())
+                    .cursor_pointer()
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_1p5()
+                    .rounded_md()
+                    .bg(content(0.05))
+                    .hover(|s| s.bg(content(0.1)))
+                    .child(self.project_mark(&project.cwd, 10.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(if project.alert {
+                                rgb(AMBER).into()
+                            } else {
+                                content(0.6)
+                            })
+                            .child(project.count.to_string()),
+                    )
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| super::project_rail::ProjectTooltip(tip.clone()))
+                            .into()
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_from_card(first, window, cx);
+                    }))
+            }))
+            .into_any()
+    }
+
+    /// Opens a session from an activity card, as a click on its sidebar row.
+    pub(super) fn open_from_card(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_sessions.clear();
+        self.selection_anchor = Some(id);
+        self.open(id, window, cx);
+        self.invalidate_chrome(cx);
+        cx.notify();
     }
 
     fn live_agent_card(
@@ -360,12 +560,152 @@ impl Shell {
                     .children(elapsed.map(|elapsed| div().flex_shrink_0().child(elapsed))),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.selected_sessions.clear();
-                this.selection_anchor = Some(id);
-                this.open(id, window, cx);
-                this.invalidate_chrome(cx);
-                cx.notify();
+                this.open_from_card(id, window, cx);
             }))
             .into_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext, WindowHandle};
+
+    /// A debug selector made at run time.
+    fn selector(name: String) -> &'static str {
+        Box::leak(name.into_boxed_str())
+    }
+
+    fn set_busy(window: WindowHandle<Shell>, ids: &[i64], cx: &mut TestAppContext) {
+        window
+            .update(cx, |shell, _, cx| {
+                for id in ids {
+                    shell.sessions[id].update(cx, |session, cx| {
+                        session.busy = true;
+                        cx.emit(SessionChanged);
+                    });
+                }
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn one_session_that_works_in_another_project_shows_the_working_card(cx: &mut TestAppContext) {
+        let (window, a, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.workspace.project, "/work/monocode");
+            })
+            .unwrap();
+        // Session a works in another-project, and monocode is open.
+        set_busy(window, &[a], cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("sidebar-activity-card").is_some(),
+            "one working session shows the card"
+        );
+        assert!(
+            visual
+                .debug_bounds(selector(format!("live-agent-{a}")))
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn a_folded_working_card_counts_its_sessions_by_project(cx: &mut TestAppContext) {
+        let (window, a, b) = super::super::tests::window(cx);
+        let c = window
+            .update(cx, |shell, window, cx| {
+                let summary = locked(&shell.store)
+                    .unwrap()
+                    .create("claude", "/work/monocode")
+                    .unwrap();
+                let c = summary.id;
+                shell.add_loaded(summary, cx);
+                shell.open(b, window, cx);
+                c
+            })
+            .unwrap();
+        set_busy(window, &[a, b, c], cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let head = visual.debug_bounds("live-agents-head").unwrap();
+        visual.simulate_click(head.center(), Default::default());
+        visual.run_until_parked();
+
+        for id in [a, b, c] {
+            assert!(
+                visual
+                    .debug_bounds(selector(format!("live-agent-{id}")))
+                    .is_none(),
+                "a folded card shows no rows"
+            );
+        }
+        let other = visual
+            .debug_bounds("live-agents-project:/work/another-project")
+            .expect("a chip for another-project, with 1");
+        let monocode = visual
+            .debug_bounds("live-agents-project:/work/monocode")
+            .expect("a chip for monocode, with 2");
+        assert!(
+            other.right() <= monocode.left(),
+            "the chips follow the order of the projects"
+        );
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.workspace.working_collapsed);
+                assert!(shell.live_tick.is_none(), "no elapsed time to repaint");
+                assert!(shell.live_marks.is_empty(), "no spinners to draw");
+                let counts = shell.project_counts([
+                    (a, "/work/another-project".into(), false),
+                    (b, "/work/monocode".into(), false),
+                    (c, "/work/monocode".into(), true),
+                ]);
+                let counts: Vec<_> = counts
+                    .iter()
+                    .map(|p| (p.cwd.as_str(), p.count, p.first, p.alert))
+                    .collect();
+                assert_eq!(
+                    counts,
+                    [
+                        ("/work/another-project", 1, a, false),
+                        ("/work/monocode", 2, b, true)
+                    ]
+                );
+                let saved = shell.latest_state.lock().unwrap().clone();
+                let restored = Workspace::restore(Some(&saved), &[], "/work/monocode");
+                assert!(restored.working_collapsed, "the fold survives a restart");
+            })
+            .unwrap();
+
+        // A click on a chip opens the project's session.
+        visual.simulate_click(other.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                let active = shell
+                    .workspace
+                    .active
+                    .map(|pane| shell.workspace.session_for_pane(pane));
+                assert_eq!(active, Some(a));
+            })
+            .unwrap();
+
+        // A second click on the head opens the card again.
+        let head = visual.debug_bounds("live-agents-head").unwrap();
+        visual.simulate_click(head.center(), Default::default());
+        visual.run_until_parked();
+        assert!(
+            visual
+                .debug_bounds(selector(format!("live-agent-{a}")))
+                .is_some()
+        );
+        assert!(
+            visual
+                .debug_bounds("live-agents-project:/work/monocode")
+                .is_none()
+        );
     }
 }

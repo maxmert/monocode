@@ -19,16 +19,16 @@ const VIOLET: u32 = 0xa78bfa;
 const EMERALD: u32 = 0x34d399;
 const ROSE: u32 = 0xfb7185;
 
-/// githubTasks.ts's workItemByKey and detailsByKey: one cache for the app.
-type Key = (String, &'static str, u64);
-static ITEMS: LazyLock<Mutex<HashMap<Key, Item>>> = LazyLock::new(Default::default);
+/// githubTasks.ts's detailsByKey: one cache for the app. The items are in
+/// [`crate::github_items`], which the sidebar's hover cards read too.
+use crate::github_items::Key;
 static DETAILS: LazyLock<Mutex<HashMap<Key, Details>>> = LazyLock::new(Default::default);
 
 fn key(work: &GithubWorkItemLink) -> Key {
     (work.repo.to_lowercase(), work.kind, work.number)
 }
 fn peek_item(key: &Key) -> Option<Item> {
-    ITEMS.lock().ok()?.get(key).cloned()
+    crate::github_items::peek(key)
 }
 fn peek_details(key: &Key) -> Option<Details> {
     DETAILS.lock().ok()?.get(key).cloned()
@@ -261,11 +261,10 @@ impl TranscriptView {
         });
         cx.spawn(async move |this, cx| {
             let item = match fetch_item {
-                Some(task) => task.await.ok().inspect(|item| {
-                    if let Ok(mut items) = ITEMS.lock() {
-                        items.insert(key.clone(), item.clone());
-                    }
-                }),
+                Some(task) => task
+                    .await
+                    .ok()
+                    .inspect(|item| crate::github_items::insert(key.clone(), item.clone())),
                 None => item,
             };
             let details = match fetch_details {
@@ -771,7 +770,7 @@ mod tests {
             number: 1142,
         };
         // Seed the app cache so the card never shells out to `gh`.
-        ITEMS.lock().unwrap().insert(
+        crate::github_items::insert(
             key(&work),
             Item {
                 title: "Fix long bubble widths".into(),
