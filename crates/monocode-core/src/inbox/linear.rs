@@ -142,6 +142,24 @@ pub fn linear_list_issues(
     parse_linear_issues(&data)
 }
 
+/// One issue by its identifier, as "ENG-42", in the form of the inbox list.
+/// Linear's `issue(id:)` takes the identifier as well as the UUID.
+/// `Ok(None)` when Linear is not connected.
+pub fn linear_issue(app: PathBuf, id: String) -> Result<Option<LinearIssue>, String> {
+    let Some(token) = read_token(&app)? else {
+        return Ok(None);
+    };
+    let id = id.trim();
+    if !valid_linear_id(id) {
+        return Err("Missing Linear issue".into());
+    }
+    let data = graphql_with_token(&token, ISSUE_BY_ID_QUERY, json!({ "id": id }))?;
+    data.get("issue")
+        .and_then(parse_linear_issue)
+        .map(Some)
+        .ok_or_else(|| "Linear did not return that issue".into())
+}
+
 pub fn linear_issue_details(app: PathBuf, id: String) -> Result<LinearIssueDetails, String> {
     let token = require_token(&app)?;
     let id = id.trim();
@@ -219,6 +237,23 @@ query InboxIssues($first: Int!, $filter: IssueFilter) {
       labels { nodes { name color } }
       assignee { name displayName avatarUrl }
     }
+  }
+}
+"#;
+const ISSUE_BY_ID_QUERY: &str = r#"
+query Issue($id: String!) {
+  issue(id: $id) {
+    id
+    identifier
+    number
+    title
+    url
+    updatedAt
+    state { name type }
+    team { id key name }
+    project { id name }
+    labels { nodes { name color } }
+    assignee { name displayName avatarUrl }
   }
 }
 "#;

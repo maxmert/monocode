@@ -676,13 +676,12 @@ impl Inbox {
         let work_item = item.work_item();
         self.sessions
             .iter()
+            // A session links the item as its pull request, its issue or
+            // its ticket: a pull request with ENG-7 belongs to ENG-7 too.
             .filter(|s| {
-                s.work_item.as_ref().is_some_and(|work| {
-                    (!work.url.is_empty() && work.url == work_item.url)
-                        || (work.kind == work_item.kind
-                            && work.number == work_item.number
-                            && work.repo.eq_ignore_ascii_case(&work_item.repo))
-                })
+                s.work_item
+                    .as_ref()
+                    .is_some_and(|work| work.links(&work_item))
             })
             .cloned()
             .collect()

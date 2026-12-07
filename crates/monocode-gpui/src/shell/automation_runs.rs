@@ -463,6 +463,9 @@ impl Shell {
                         if let Some(linked) = linked {
                             this.sessions[&id]
                                 .update(cx, |view, _| view.summary.work_item = Some(linked));
+                            // A review request links the pull request; its
+                            // title or body can name the ticket.
+                            this.find_ticket_of_github_item(id, cx);
                         }
                         this.automation_state
                             .session_automations

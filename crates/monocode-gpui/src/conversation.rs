@@ -275,6 +275,9 @@ pub(crate) struct Conversation {
     _voice_window: Option<Subscription>,
     cancel: Arc<AtomicBool>,
     title_cancel: Option<Arc<AtomicBool>>,
+    /// The newest link that the first prompt found. Each background write
+    /// saves this value, so two writes in either order end with it.
+    found_link: Arc<std::sync::Mutex<Option<monocode_core::session_groups::WorkItem>>>,
     worktree_name_cancel: Option<Arc<AtomicBool>>,
     _submission: Subscription,
     _alternate_submission: Subscription,
@@ -482,7 +485,8 @@ impl Conversation {
                         self.summary
                             .work_item
                             .as_ref()
-                            .and_then(|item| crate::hover_detail::work_item_row(item, copy)),
+                            .map(|item| crate::hover_detail::work_item_rows(item, copy))
+                            .unwrap_or_default(),
                     )
                     .child(crate::hover_detail::row(
                         "path",
@@ -726,6 +730,7 @@ impl Conversation {
             _voice_window: None,
             cancel: Arc::new(AtomicBool::new(false)),
             title_cancel: None,
+            found_link: Default::default(),
             worktree_name_cancel: None,
             _submission: submission,
             _alternate_submission: alternate_submission,

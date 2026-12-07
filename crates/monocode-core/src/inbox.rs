@@ -140,6 +140,7 @@ impl Item {
             repo: self.repo.clone(),
             number: self.number.max(0) as u64,
             url: self.url.clone(),
+            ticket: None,
         }
     }
     pub fn prompt(&self, body: &str, ask: bool) -> String {
@@ -992,6 +993,29 @@ pub fn github_work_item_details(
         kind,
         number,
     )?)
+}
+/// The title and the body of a GitHub issue or pull request, from `gh`.
+pub fn github_work_item_text(
+    cwd: &Path,
+    repo: &str,
+    kind: &str,
+    number: i64,
+) -> Result<(String, String), String> {
+    github::git_github_work_item_text_for(&gh_root(cwd), repo, kind, number)
+}
+/// One Jira or Linear issue by its key, as "ENG-42". `Ok(None)` when the
+/// tracker is not connected; an error when it does not know the key.
+pub fn tracker_item(data_dir: &Path, provider: &str, key: &str) -> Result<Option<Item>, String> {
+    let app = data_dir.to_path_buf();
+    let item: Option<Item> = match provider {
+        "jira" => convert(jira::jira_issue(app, key.to_owned())?)?,
+        "linear" => convert(linear::linear_issue(app, key.to_owned())?)?,
+        _ => return Err("Unknown tracker".into()),
+    };
+    Ok(item.map(|mut item| {
+        item.provider = provider.into();
+        item
+    }))
 }
 fn gh_root(cwd: &Path) -> PathBuf {
     let cwd = crate::scm::expand_home(cwd);

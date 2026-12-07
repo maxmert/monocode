@@ -1,5 +1,5 @@
-//! A detail row of a session hover card (Branch, Pull request, Worktree,
-//! Directory). A click copies the full value, as the pull request's URL.
+//! A detail row of a session hover card (Branch, Pull request, Jira or
+//! Linear, Worktree, Directory). A click copies the full value, as the pull request's URL.
 //! The row shows a copy icon on hover; after a copy its label turns into a
 //! green "Copied" with a check for a moment, so the card keeps its size and
 //! the value stays readable.
@@ -38,13 +38,38 @@ pub(crate) fn row(
     detail(field, label, value.into_any_element(), None, full, copy)
 }
 
-/// A session's attached pull request or issue: its number, then its title
-/// on a line of its own, so that the title has the full width of the card.
-/// For example, "#42", and below it "Fix the sidebar". A Jira or Linear
-/// issue shows its key, as "ENG-42". A click copies the URL, as for the
-/// branch; the sidebar row's badge opens it. An item with no URL shows
-/// nothing.
-pub(crate) fn work_item_row(
+/// A session's attached pull request or issue, and its Jira or Linear
+/// ticket: one row for each. A row shows the number, then the title on a
+/// line of its own, so that the title has the full width of the card. For
+/// example, "#42" with "Fix the sidebar" below it, then "ENG-7" with "Rotate
+/// the keys" below it. A click copies the URL, as for the branch; the
+/// sidebar row's badges open them. An item with no URL shows nothing.
+pub(crate) fn work_item_rows(
+    item: &monocode_core::session_groups::WorkItem,
+    copy: &Copy,
+) -> Vec<AnyElement> {
+    let code = item.code().and_then(|code| {
+        let label = if code.kind == "pr" {
+            "Pull request"
+        } else {
+            "Issue"
+        };
+        linked_row("work-item", label, code, copy)
+    });
+    let ticket = item.ticket().and_then(|ticket| {
+        let label = if ticket.kind == "jira" {
+            "Jira"
+        } else {
+            "Linear"
+        };
+        linked_row("ticket", label, ticket, copy)
+    });
+    code.into_iter().chain(ticket).collect()
+}
+
+fn linked_row(
+    field: &'static str,
+    label: &'static str,
     item: &monocode_core::session_groups::WorkItem,
     copy: &Copy,
 ) -> Option<AnyElement> {
@@ -61,7 +86,7 @@ pub(crate) fn work_item_row(
         .child(number);
     let below = name.map(|name| {
         div()
-            .debug_selector(|| "hover-detail-work-item-title".into())
+            .debug_selector(move || format!("hover-detail-{field}-title"))
             .w_full()
             .min_w_0()
             .text_color(content(0.65))
@@ -71,12 +96,8 @@ pub(crate) fn work_item_row(
             .into_any_element()
     });
     Some(detail(
-        "work-item",
-        if item.kind == "pr" {
-            "Pull request"
-        } else {
-            "Issue"
-        },
+        field,
+        label,
         value.into_any_element(),
         below,
         item.url.clone(),
@@ -93,7 +114,7 @@ fn work_item_text(
 ) -> (String, Option<String>) {
     let repo = item.repo.trim();
     match item.kind.as_str() {
-        "jira" | "linear" if !repo.is_empty() => (format!("{repo}-{}", item.number), title),
+        "jira" | "linear" if !repo.is_empty() => (item.ticket_key(), title),
         _ => (
             format!("#{}", item.number),
             title.or_else(|| (!repo.is_empty()).then(|| repo.to_owned())),
@@ -206,6 +227,7 @@ mod tests {
             repo: repo.into(),
             number: 42,
             url: "https://example.com/42".into(),
+            ticket: None,
         }
     }
 

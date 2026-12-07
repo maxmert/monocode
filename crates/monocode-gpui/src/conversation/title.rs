@@ -1,6 +1,9 @@
 //! Background session names never join or rewrite the user's provider history.
 use super::*;
-use monocode_core::session_title::{TextModel, display_title};
+use monocode_core::{
+    session_groups::WorkItem,
+    session_title::{TextModel, display_title},
+};
 
 impl Conversation {
     /// The background model picked in Settings, else this session's harness.
@@ -75,6 +78,8 @@ impl Conversation {
             .clone()
             .unwrap_or_else(|| self.summary.cwd.clone());
         let message = message.to_owned();
+        let prompt = message.clone();
+        let ticket_cwd = cwd.clone();
         let id = self.summary.id;
         let store = self.store.clone();
         let expected = seed.clone();
@@ -106,36 +111,89 @@ impl Conversation {
             };
             (generated, linked)
         });
+        // The prompt's own Jira or Linear ticket, as ENG-7 or its link. The
+        // search runs beside the title, so a tracker never slows the title.
+        // Tests have no data folder, so they see links on known hosts only.
+        let tracker_store = self.store.clone();
+        let ticket_work = cx.background_executor().spawn(async move {
+            let data_dir = locked(&tracker_store)
+                .ok()
+                .and_then(|s| s.data_dir().map(Path::to_path_buf));
+            let found = monocode_core::tickets::find_in(&prompt, data_dir.as_deref());
+            (found, data_dir)
+        });
         cx.spawn(async move |this, cx| {
             let (generated, linked) = work.await;
-            let _ = this.update(cx, |this, cx| {
+            let Ok(code) = this.update(cx, |this, cx| {
                 if !cancel.load(Ordering::Relaxed)
                     && let Some(generated) = generated
                 {
                     this.apply_generated_title(&seed, generated.title, cx);
                 }
-                if let Some(item) = linked {
-                    this.link_first_work_item(item, cx);
+                this.link_found(linked, None, cx);
+                // A session with a ticket needs no search in its pull request.
+                let link = this.summary.work_item.as_ref();
+                link.filter(|link| link.ticket().is_none())
+                    .and_then(WorkItem::code)
+                    .cloned()
+            }) else {
+                return;
+            };
+            let (mut found, data_dir) = ticket_work.await;
+            // Else the ticket of the pull request: its title or its body
+            // names it. Tests never shell out to `gh`.
+            if found.is_none()
+                && !cfg!(test)
+                && let Some(code) = code
+            {
+                found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        monocode_core::tickets::in_github_item_in(
+                            Path::new(&ticket_cwd),
+                            &code,
+                            data_dir.as_deref(),
+                        )
+                    })
+                    .await;
+            }
+            if let Some(found) = found {
+                if let Some((key, answer)) =
+                    crate::github_items::key_of(&found.item).zip(found.answer)
+                {
+                    crate::github_items::insert(key, answer);
                 }
-            });
+                let _ = this.update(cx, |this, cx| this.link_found(None, Some(found.item), cx));
+            }
         })
         .detach();
     }
-    /// Links only an unlinked session: a manual or inbox link always wins.
-    fn link_first_work_item(
+    /// Fills the empty parts of the session's link: its pull request or
+    /// issue, and its ticket. A part that a manual or inbox link gave
+    /// always wins.
+    fn link_found(
         &mut self,
-        item: monocode_core::session_groups::WorkItem,
+        code: Option<WorkItem>,
+        ticket: Option<WorkItem>,
         cx: &mut Context<Self>,
     ) {
-        if self.summary.work_item.is_some() {
+        let next = WorkItem::fill(self.summary.work_item.as_ref(), code, ticket);
+        if next == self.summary.work_item {
             return;
         }
-        self.summary.work_item = Some(item.clone());
+        self.summary.work_item = next.clone();
+        if let Ok(mut found) = self.found_link.lock() {
+            *found = next;
+        }
         let store = self.store.clone();
+        let found = self.found_link.clone();
         let id = self.summary.id;
         cx.background_executor()
             .spawn(async move {
-                let _ = locked(&store).and_then(|s| s.set_work_item(id, Some(&item)));
+                let Ok(next) = found.lock().map(|found| found.clone()) else {
+                    return;
+                };
+                let _ = locked(&store).and_then(|s| s.set_work_item(id, next.as_ref()));
             })
             .detach();
         cx.emit(SessionChanged);
@@ -250,6 +308,53 @@ mod tests {
         let saved = locked(&store).unwrap().sessions().unwrap();
         let saved = saved.into_iter().find(|s| s.id == id).unwrap();
         assert_eq!(saved.work_item, Some(linked));
+
+        // A Jira link beside the pull request links its ticket too.
+        let view = fresh(cx);
+        view.update(cx, |v, cx| {
+            v.generate_title(
+                "review https://github.com/acme/app/pull/1142 for \
+                 https://acme.atlassian.net/browse/ENG-7",
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let linked = view
+            .read_with(cx, |v, _| v.summary.work_item.clone())
+            .unwrap();
+        assert_eq!(linked.code().map(|pr| pr.number), Some(1142));
+        let ticket = linked.ticket().unwrap();
+        assert_eq!(
+            (
+                ticket.kind.as_str(),
+                ticket.ticket_key(),
+                ticket.url.as_str()
+            ),
+            (
+                "jira",
+                "ENG-7".into(),
+                "https://acme.atlassian.net/browse/ENG-7"
+            )
+        );
+        let id = view.read_with(cx, |v, _| v.summary.id);
+        let saved = locked(&store).unwrap().sessions().unwrap();
+        let saved = saved.into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(saved.work_item, Some(linked), "the store keeps the ticket");
+
+        // A Linear link alone links the ticket alone.
+        let view = fresh(cx);
+        view.update(cx, |v, cx| {
+            v.generate_title("work on https://linear.app/acme/issue/OPS-3/rotate", cx)
+        });
+        cx.run_until_parked();
+        let linked = view
+            .read_with(cx, |v, _| v.summary.work_item.clone())
+            .unwrap();
+        assert_eq!(linked.code(), None);
+        assert_eq!(
+            linked.ticket().map(|t| t.ticket_key()),
+            Some("OPS-3".into())
+        );
 
         let view = fresh(cx);
         let manual = monocode_core::session_groups::parse_github_work_item(

@@ -273,6 +273,46 @@ pub(super) fn git_github_pr_action_for(
     git_github_work_item_for(root, repo, "pr", number)
 }
 
+/// The title and the body of an issue or a pull request, in one `gh` call.
+pub(super) fn git_github_work_item_text_for(
+    root: &Path,
+    repo: &str,
+    kind: &str,
+    number: i64,
+) -> Result<(String, String), String> {
+    #[derive(Deserialize)]
+    struct Text {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        body: Option<String>,
+    }
+    let kind = kind.trim();
+    if kind != "issue" && kind != "pr" {
+        return Err("Unknown GitHub task kind".into());
+    }
+    if number <= 0 {
+        return Err("Invalid GitHub item number".into());
+    }
+    let (owner, name) = split_github_repo(repo)?;
+    let repo = format!("{owner}/{name}");
+    let number = number.to_string();
+    let json = gh_checked(
+        root,
+        &[
+            kind,
+            "view",
+            &number,
+            "--repo",
+            &repo,
+            "--json",
+            "title,body",
+        ],
+    )?;
+    let text: Text = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    Ok((text.title, text.body.unwrap_or_default()))
+}
+
 pub(super) fn git_github_work_item_details_for(
     root: &Path,
     repo: &str,

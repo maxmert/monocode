@@ -175,6 +175,23 @@ pub fn jira_list_issues(
     parse_jira_issues(&data, &config.site)
 }
 
+/// One issue by its key, as "ENG-42", in the form of the inbox list.
+/// `Ok(None)` when Jira is not connected; an error when the site does not
+/// know the key.
+pub fn jira_issue(app: PathBuf, key: String) -> Result<Option<JiraIssue>, String> {
+    let Some(config) = read_config(&app)? else {
+        return Ok(None);
+    };
+    let key = require_issue_key(&key)?;
+    let data = jira_get(
+        &config,
+        &format!("/rest/api/3/issue/{key}?fields={}", ISSUE_FIELDS.join(",")),
+    )?;
+    parse_jira_issue(&data, &config.site)
+        .map(Some)
+        .ok_or_else(|| "Jira did not return that issue".into())
+}
+
 pub fn jira_issue_details(app: PathBuf, key: String) -> Result<JiraIssueDetails, String> {
     let config = require_config(&app)?;
     let key = require_issue_key(&key)?;

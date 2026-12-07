@@ -5,8 +5,8 @@ use chrono::{Local, NaiveDateTime, TimeZone};
 use gpui::EventEmitter;
 use monocode_core::{
     session_groups::{
-        Entry, Groups, build_list, format_reminder, navigation_ids, parse_github_work_item,
-        reminder_at, reminder_presets,
+        Entry, Groups, WorkItem, build_list, format_reminder, navigation_ids,
+        parse_github_work_item, reminder_at, reminder_presets,
     },
     store::Reminder,
 };
@@ -452,7 +452,12 @@ impl Shell {
                     .into(),
                 MenuAction::new(
                     "link-work-item",
-                    if summary.work_item.is_some() {
+                    if summary
+                        .work_item
+                        .as_ref()
+                        .and_then(WorkItem::code)
+                        .is_some()
+                    {
                         "Edit GitHub issue or PR link…"
                     } else {
                         "Link GitHub issue or PR…"
@@ -1105,8 +1110,10 @@ impl Shell {
         )
     }
 
-    /// SessionCard's linked issue or PR, opened on GitHub. Hover underlines
-    /// it as a link; with no number shown, the line runs under the icon.
+    /// SessionCard's linked issue or PR, opened on GitHub, and its Jira or
+    /// Linear ticket, opened in the tracker. For example, "#42" and then
+    /// "ENG-7". Hover underlines a badge as a link; with no number shown,
+    /// the line runs under the icon.
     pub(super) fn work_item_badge(
         &self,
         id: i64,
@@ -1114,55 +1121,51 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let item = self.session_metadata(id, cx).summary.work_item.clone()?;
-        let noun = if item.kind == "pr" { "PR" } else { "issue" };
-        let url = item.url.clone();
-        Some(
-            div()
-                .id(("work-item", id as usize))
-                .role(Role::Link)
-                .aria_label(format!("Open {noun} #{}", item.number))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .px(px(2.))
-                .rounded_sm()
-                .text_size(px(11.))
-                .text_color(rgb(ACCENT))
-                .child(
-                    icon(
-                        if item.kind == "pr" {
-                            "git-pull-request"
-                        } else {
-                            "circle-dot"
-                        },
-                        12.,
-                    )
-                    .text_color(rgb(ACCENT)),
-                )
-                .when(!compact, |d| d.child(format!("#{}", item.number)))
-                .cursor_pointer()
-                .when(compact, |d| {
-                    d.border_b_1()
-                        .border_color(gpui::transparent_black())
-                        .hover(|s| s.border_color(rgb(ACCENT)))
-                })
-                .when(!compact, |d| d.hover(|s| s.underline()))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                .on_mouse_up(MouseButton::Middle, {
-                    let url = url.clone();
-                    move |_, _, cx| {
-                        cx.stop_propagation();
-                        cx.open_url(&url);
-                    }
-                })
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    cx.open_url(&url);
-                })
-                .into_any(),
-        )
+        let code = item.code().map(|code| {
+            let (noun, glyph) = if code.kind == "pr" {
+                ("PR", "git-pull-request")
+            } else {
+                ("issue", "circle-dot")
+            };
+            let number = format!("#{}", code.number);
+            link_badge(
+                ("work-item", id as usize),
+                glyph,
+                format!("Open {noun} {number}"),
+                number,
+                code.url.clone(),
+                compact,
+            )
+        });
+        let ticket = item.ticket().map(|ticket| {
+            let (tracker, glyph) = if ticket.kind == "jira" {
+                ("Jira", "inbox-jira")
+            } else {
+                ("Linear", "inbox-linear")
+            };
+            let key = ticket.ticket_key();
+            link_badge(
+                ("ticket", id as usize),
+                glyph,
+                format!("Open {tracker} {key}"),
+                key,
+                ticket.url.clone(),
+                compact,
+            )
+        });
+        match (code, ticket) {
+            (Some(code), Some(ticket)) => Some(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(code)
+                    .child(ticket)
+                    .into_any(),
+            ),
+            (code, ticket) => code.or(ticket),
+        }
     }
 
     /// A virtualized group renders its header separately from its member cards.
@@ -1671,7 +1674,15 @@ impl Shell {
 
     fn open_link_dialog(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.close_preview(cx);
-        let initial = self.session_metadata(id, cx).summary.work_item.clone();
+        // The dialog edits the GitHub link. A ticket alone has no GitHub
+        // link to show.
+        let initial = self
+            .session_metadata(id, cx)
+            .summary
+            .work_item
+            .as_ref()
+            .and_then(WorkItem::code)
+            .cloned();
         let input = cx.new(|cx| {
             input::Input::field(
                 "GitHub issue or pull request URL",
@@ -1732,16 +1743,17 @@ impl Shell {
         } else {
             None
         };
-        if let Some(summary) = self.session_summaries.get_mut(&id) {
-            summary.work_item = item.clone();
+        // A new pull request keeps the session's ticket. "Remove" clears
+        // the whole link, the ticket too.
+        let current = self.session_metadata(id, cx).summary.work_item.clone();
+        let ticket = current.as_ref().and_then(|item| item.parts().1);
+        let item = item.and_then(|item| WorkItem::join(Some(item), ticket));
+        let changed =
+            item.as_ref().and_then(WorkItem::code) != current.as_ref().and_then(WorkItem::code);
+        self.set_work_item(id, item, cx);
+        if changed {
+            self.find_ticket_of_github_item(id, cx);
         }
-        if let Some(session) = self.sessions.get(&id) {
-            session.update(cx, |s, _| s.summary.work_item = item.clone());
-        }
-        self.store_write("link the session", cx, move |s| {
-            s.set_work_item(id, item.as_ref())
-        });
-        self.invalidate_chrome(cx);
         self.close_link_dialog(window, cx);
     }
     /// LinkSessionWorkItemDialog, centred over the window.
@@ -1908,6 +1920,54 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
+
+/// One badge of a session row: an icon, then a number or a key when the
+/// card is not compact. A click opens `url`.
+fn link_badge(
+    element: (&'static str, usize),
+    glyph: &'static str,
+    aria: String,
+    text: String,
+    url: String,
+    compact: bool,
+) -> AnyElement {
+    div()
+        .id(element)
+        .debug_selector(move || format!("{}-{}", element.0, element.1))
+        .role(Role::Link)
+        .aria_label(aria)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .px(px(2.))
+        .rounded_sm()
+        .text_size(px(11.))
+        .text_color(rgb(ACCENT))
+        .child(icon(glyph, 12.).text_color(rgb(ACCENT)))
+        .when(!compact, |d| d.child(text))
+        .cursor_pointer()
+        .when(compact, |d| {
+            d.border_b_1()
+                .border_color(gpui::transparent_black())
+                .hover(|s| s.border_color(rgb(ACCENT)))
+        })
+        .when(!compact, |d| d.hover(|s| s.underline()))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Middle, {
+            let url = url.clone();
+            move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&url);
+            }
+        })
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            cx.open_url(&url);
+        })
+        .into_any()
 }
 
 #[cfg(test)]
@@ -2304,6 +2364,79 @@ mod tests {
             save.right() <= dialog.right() - px(16.),
             "Update link at {save:?} overflows the dialog at {dialog:?}"
         );
+    }
+
+    /// The inbox starts work on ENG-7. A pull request that the dialog links
+    /// later joins the ticket, and the ticket stays.
+    #[gpui::test]
+    fn a_linked_pull_request_keeps_the_sessions_ticket(cx: &mut TestAppContext) {
+        let (window, a, _) = setup(cx);
+        let ticket = WorkItem {
+            kind: "linear".into(),
+            repo: "ENG".into(),
+            number: 7,
+            url: "https://linear.app/acme/issue/ENG-7".into(),
+            ticket: None,
+        };
+        window
+            .update(cx, |shell, w, cx| {
+                shell.set_work_item(a, Some(ticket.clone()), cx);
+                shell.run_menu(MenuTarget::Session(a), "link-work-item", None, w, cx);
+                let dialog = shell.link_dialog.as_ref().unwrap();
+                assert!(!dialog.editing, "a ticket alone has no GitHub link");
+                assert_eq!(dialog.input.read(cx).content, "");
+                dialog.input.update(cx, |i, cx| {
+                    i.set_text("https://github.com/acme/app/pull/42".into(), cx)
+                });
+                shell.save_link(true, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let linked = shell.session_metadata(a, cx).summary.work_item.clone();
+                let linked = linked.unwrap();
+                assert_eq!(linked.code().map(|pr| pr.number), Some(42));
+                assert_eq!(linked.ticket(), Some(&ticket));
+                let saved = locked(&shell.store).unwrap().sessions().unwrap();
+                let saved = saved.into_iter().find(|s| s.id == a).unwrap();
+                assert_eq!(saved.work_item, Some(linked));
+            })
+            .unwrap();
+    }
+
+    /// An inbox prompt with a pull request's body: the body's Jira link
+    /// joins the pull request. A test has no tracker, so only a link on a
+    /// known host counts.
+    #[gpui::test]
+    fn an_inbox_prompt_links_the_ticket_of_its_pull_request(cx: &mut TestAppContext) {
+        let (window, a, _) = setup(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                let pr = parse_github_work_item("https://github.com/acme/app/pull/42");
+                shell.set_work_item(a, pr, cx);
+                shell.find_ticket_in_text(
+                    a,
+                    "Work on this item.\n\nGitHub #42: Rotate the keys\n\
+                     https://github.com/acme/app/pull/42\n\n\
+                     Fixes https://acme.atlassian.net/browse/OPS-12"
+                        .into(),
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let linked = shell.session_metadata(a, cx).summary.work_item.clone();
+                let linked = linked.unwrap();
+                assert_eq!(linked.code().map(|pr| pr.number), Some(42));
+                assert_eq!(
+                    linked.ticket().map(|t| t.url.as_str()),
+                    Some("https://acme.atlassian.net/browse/OPS-12")
+                );
+            })
+            .unwrap();
     }
 
     #[gpui::test]

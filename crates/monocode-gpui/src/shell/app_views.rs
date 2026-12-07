@@ -503,6 +503,10 @@ impl Shell {
                 Ok((summary, settings, prompt)) => {
                     let id = summary.id;
                     this.add(summary, cx);
+                    // The prompt has the title and the body of the pull
+                    // request, so its ticket needs no `gh`. A ticket from
+                    // the inbox is the link already.
+                    this.find_ticket_in_text(id, prompt.clone(), cx);
                     this.sessions[&id]
                         .update(cx, |view, cx| view.quick_submit(prompt, settings, cx));
                     if this.navigation_revision == revision {

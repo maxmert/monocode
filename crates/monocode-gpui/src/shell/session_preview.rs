@@ -3,6 +3,7 @@ use crate::{pickers::cached_model_name, theme::*};
 use gpui::{AnyElement, FontWeight, div, prelude::*, px};
 use monocode_core::{
     provider::Kind,
+    session_groups::WorkItem,
     store::{Session, SessionPreviewData},
 };
 
@@ -96,7 +97,8 @@ pub(super) fn render(
                     summary
                         .work_item
                         .as_ref()
-                        .and_then(|item| crate::hover_detail::work_item_row(item, copy)),
+                        .map(|item| crate::hover_detail::work_item_rows(item, copy))
+                        .unwrap_or_default(),
                 )
                 .child(crate::hover_detail::row(
                     "path",
@@ -144,23 +146,38 @@ impl super::Shell {
         }
     }
 
-    /// Asks `gh` for the title of the session's attached pull request or
-    /// issue, for its hover card. The app asks one time for each item.
+    /// Asks for the titles of the session's attached pull request or issue
+    /// and of its ticket, for its hover card: `gh` for a GitHub item, the
+    /// connected Jira or Linear for a ticket. The app asks one time for each
+    /// item.
     pub(super) fn load_work_item_title(&mut self, id: i64, cx: &mut gpui::Context<Self>) {
         let summary = self.session_metadata(id, cx).summary;
-        let Some(key) = summary
-            .work_item
-            .as_ref()
-            .and_then(crate::github_items::key_of)
-        else {
+        let Some((code, ticket)) = summary.work_item.as_ref().map(WorkItem::parts) else {
             return;
         };
         let cwd = summary.cwd.clone();
+        for part in [code, ticket].into_iter().flatten() {
+            self.load_title(id, part, cwd.clone(), cx);
+        }
+    }
+
+    fn load_title(&mut self, id: i64, item: WorkItem, cwd: String, cx: &mut gpui::Context<Self>) {
+        let Some(key) = crate::github_items::key_of(&item) else {
+            return;
+        };
         if crate::github_items::peek(&key).is_some() || !self.work_item_loads.insert(key.clone()) {
             return;
         }
+        let store = self.store.clone();
         let (repo, kind, number) = (key.0.clone(), key.1, key.2 as i64);
         let fetch = cx.background_executor().spawn(async move {
+            if item.is_ticket() {
+                // Tests have no data folder, so they never ask a tracker.
+                let dir =
+                    super::tickets::tracker_dir(&store).ok_or_else(|| "No tracker".to_owned())?;
+                return monocode_core::tickets::lookup(&dir, &item)
+                    .ok_or_else(|| "The tracker does not know the ticket".to_owned());
+            }
             monocode_core::inbox::github_work_item(std::path::Path::new(&cwd), &repo, kind, number)
         });
         cx.spawn(async move |this, cx| {
@@ -199,6 +216,7 @@ impl super::Shell {
 #[cfg(test)]
 mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, px};
+    use monocode_core::session_groups::WorkItem;
 
     #[gpui::test]
     fn a_click_on_a_hover_card_detail_copies_the_full_value(cx: &mut TestAppContext) {
@@ -355,6 +373,105 @@ mod tests {
                 assert!(
                     shell.work_item_loads.is_empty(),
                     "the cache has the title, so the card does not ask gh"
+                );
+            })
+            .unwrap();
+    }
+
+    /// A session with a pull request and its Jira ticket: the row shows two
+    /// badges, and the card shows two rows.
+    #[gpui::test]
+    fn a_card_shows_the_ticket_beside_the_pull_request(cx: &mut TestAppContext) {
+        let (window, _, id) = crate::shell::tests::window(cx);
+        let jira = "https://acme.atlassian.net/browse/ENG-7";
+        crate::github_items::insert(
+            ("acme/app".into(), "pr", 43),
+            monocode_core::inbox::Item {
+                title: "Rotate the keys in the gateway".into(),
+                ..Default::default()
+            },
+        );
+        crate::github_items::insert(
+            ("eng".into(), "jira", 7),
+            monocode_core::inbox::Item {
+                title: "Keys expire after a year".into(),
+                ..Default::default()
+            },
+        );
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |session, _| {
+                    session.summary.has_messages = true;
+                    session.summary.work_item = WorkItem::join(
+                        monocode_core::session_groups::parse_github_work_item(
+                            "https://github.com/acme/app/pull/43",
+                        ),
+                        Some(WorkItem {
+                            kind: "jira".into(),
+                            repo: "ENG".into(),
+                            number: 7,
+                            url: jira.into(),
+                            ticket: None,
+                        }),
+                    );
+                });
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        assert!(
+            visual
+                .debug_bounds(Box::leak(format!("work-item-{id}").into_boxed_str()))
+                .is_some(),
+            "the row keeps the pull request's badge"
+        );
+        let badge = visual
+            .debug_bounds(Box::leak(format!("ticket-{id}").into_boxed_str()))
+            .expect("the row shows the ticket's badge");
+        visual.simulate_click(badge.center(), Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(visual.opened_url().as_deref(), Some(jira));
+
+        let row = visual
+            .debug_bounds(Box::leak(format!("sidebar-session-{id}").into_boxed_str()))
+            .unwrap();
+        visual.simulate_mouse_move(
+            row.origin + gpui::point(px(20.), px(16.)),
+            None,
+            Modifiers::default(),
+        );
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(130));
+        visual.run_until_parked();
+        let pull_request = visual
+            .debug_bounds("hover-detail-work-item")
+            .expect("the card shows the pull request");
+        let ticket = visual
+            .debug_bounds("hover-detail-ticket")
+            .expect("the card shows the ticket");
+        assert!(ticket.top() > pull_request.top(), "the ticket comes second");
+        assert!(
+            visual.debug_bounds("hover-detail-ticket-title").is_some(),
+            "the ticket's title, from the cache"
+        );
+        visual.simulate_mouse_move(ticket.center(), None, Modifiers::default());
+        visual.simulate_click(ticket.center(), Modifiers::default());
+        visual.run_until_parked();
+        assert_eq!(
+            visual
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(jira)
+        );
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.preview_copied, Some((id, "ticket")));
+                assert!(
+                    shell.work_item_loads.is_empty(),
+                    "the cache has both titles, so the card asks nobody"
                 );
             })
             .unwrap();

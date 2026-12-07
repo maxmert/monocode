@@ -290,13 +290,108 @@ pub fn format_reminder(at: NaiveDateTime) -> String {
 }
 
 /// session.ts's `LinkedWorkItem`.
+///
+/// A session links one pull request or issue, one Jira or Linear ticket, or
+/// both. A pull request or a GitHub issue comes first and keeps the ticket in
+/// `ticket`. For example, the pull request acme/app#42 keeps ENG-7. A ticket
+/// alone is the item itself, as the inbox links it: `kind` "jira", `repo`
+/// "ENG" and `number` 7.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkItem {
-    /// "issue" or "pr".
+    /// "issue" or "pr"; "jira" or "linear" for a ticket.
     pub kind: String,
+    /// "owner/name"; a ticket's project or team key, as "ENG".
     pub repo: String,
     pub number: u64,
     pub url: String,
+    /// The Jira or Linear ticket beside a pull request or an issue. Clients
+    /// that do not know it ignore it, so the saved form stays compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<Box<WorkItem>>,
+}
+
+impl WorkItem {
+    /// A Jira or Linear ticket, not a pull request or an issue.
+    pub fn is_ticket(&self) -> bool {
+        matches!(self.kind.as_str(), "jira" | "linear")
+    }
+
+    /// The linked pull request or issue, if the session has one.
+    pub fn code(&self) -> Option<&WorkItem> {
+        (!self.is_ticket()).then_some(self)
+    }
+
+    /// The linked Jira or Linear ticket: the item itself, or the ticket of
+    /// its pull request.
+    pub fn ticket(&self) -> Option<&WorkItem> {
+        if self.is_ticket() {
+            Some(self)
+        } else {
+            self.ticket.as_deref()
+        }
+    }
+
+    /// A ticket's key, as "ENG-42".
+    pub fn ticket_key(&self) -> String {
+        format!("{}-{}", self.repo, self.number)
+    }
+
+    /// The same item, by its URL or by its kind, repository and number. A
+    /// nested ticket does not count.
+    pub fn same_as(&self, other: &WorkItem) -> bool {
+        (!self.url.is_empty() && self.url == other.url)
+            || (self.kind == other.kind
+                && self.number == other.number
+                && self.repo.eq_ignore_ascii_case(&other.repo))
+    }
+
+    /// The session links `other`: as its pull request, its issue or its
+    /// ticket. The inbox uses it to find the sessions of an item.
+    pub fn links(&self, other: &WorkItem) -> bool {
+        self.code().is_some_and(|code| code.same_as(other))
+            || self.ticket().is_some_and(|ticket| ticket.same_as(other))
+    }
+
+    /// The pull request or issue, and the ticket, each one without the other.
+    pub fn parts(&self) -> (Option<WorkItem>, Option<WorkItem>) {
+        let ticket = self.ticket().map(|ticket| WorkItem {
+            ticket: None,
+            ..ticket.clone()
+        });
+        let code = self.code().map(|code| WorkItem {
+            ticket: None,
+            ..code.clone()
+        });
+        (code, ticket)
+    }
+
+    /// One link from its parts. A pull request keeps the ticket; a ticket
+    /// alone is the link.
+    pub fn join(code: Option<WorkItem>, ticket: Option<WorkItem>) -> Option<WorkItem> {
+        let ticket = ticket.filter(WorkItem::is_ticket).map(|ticket| WorkItem {
+            ticket: None,
+            ..ticket
+        });
+        match code.filter(|code| !code.is_ticket()) {
+            Some(code) => Some(WorkItem {
+                ticket: ticket.map(Box::new),
+                ..code
+            }),
+            None => ticket,
+        }
+    }
+
+    /// `current` with the empty parts filled from `code` and `ticket`. A part
+    /// that the session has already keeps its value: a manual or an inbox
+    /// link wins over a link that the app finds.
+    pub fn fill(
+        current: Option<&WorkItem>,
+        code: Option<WorkItem>,
+        ticket: Option<WorkItem>,
+    ) -> Option<WorkItem> {
+        let (have_code, have_ticket) = current.map(WorkItem::parts).unwrap_or_default();
+        WorkItem::join(have_code.or(code), have_ticket.or(ticket))
+    }
 }
 
 /// parseGithubWorkItemUrl: the first github.com issue or pull request URL.
@@ -342,6 +437,7 @@ pub fn parse_github_work_item(text: &str) -> Option<WorkItem> {
             repo,
             number,
             url,
+            ticket: None,
         });
     }
     None
@@ -416,6 +512,7 @@ pub fn resolve_work_item(
             url: github_url(&repo, kind, number),
             repo,
             number,
+            ticket: None,
         });
     }
     if !references_current_pr(message) {
@@ -437,6 +534,7 @@ pub fn resolve_work_item(
         repo,
         number,
         url,
+        ticket: None,
     })
 }
 
@@ -566,6 +664,7 @@ mod tests {
                 repo: "acme/app".into(),
                 number: 123,
                 url: "https://github.com/acme/app/pull/123".into(),
+                ticket: None,
             })
         );
         assert_eq!(
@@ -583,6 +682,52 @@ mod tests {
         ] {
             assert_eq!(parse_github_work_item(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_pull_request_keeps_its_ticket_beside_it() {
+        let pr = parse_github_work_item("https://github.com/acme/app/pull/42").unwrap();
+        let ticket = WorkItem {
+            kind: "jira".into(),
+            repo: "ENG".into(),
+            number: 7,
+            url: "https://acme.atlassian.net/browse/ENG-7".into(),
+            ticket: None,
+        };
+        let both = WorkItem::join(Some(pr.clone()), Some(ticket.clone())).unwrap();
+        assert_eq!(both.code(), Some(&both));
+        assert_eq!(both.ticket(), Some(&ticket));
+        assert_eq!(both.parts(), (Some(pr.clone()), Some(ticket.clone())));
+        assert!(both.links(&ticket) && both.links(&pr));
+        assert_eq!(
+            WorkItem::join(None, Some(ticket.clone())),
+            Some(ticket.clone())
+        );
+        assert_eq!(ticket.code(), None, "the inbox links a ticket alone");
+        assert_eq!(ticket.ticket(), Some(&ticket));
+
+        // A part that the session has keeps its value.
+        let other = parse_github_work_item("https://github.com/acme/app/pull/9").unwrap();
+        assert_eq!(
+            WorkItem::fill(Some(&pr), Some(other), Some(ticket.clone())),
+            Some(both.clone())
+        );
+        assert_eq!(
+            WorkItem::fill(Some(&ticket), Some(pr.clone()), None),
+            Some(both.clone()),
+            "a pull request joins a ticket from the inbox"
+        );
+
+        // Older clients read the same JSON and ignore the ticket.
+        let saved = serde_json::to_string(&pr).unwrap();
+        assert!(!saved.contains("ticket"), "{saved}");
+        let saved = serde_json::to_value(&both).unwrap();
+        assert_eq!(saved["ticket"]["kind"], "jira");
+        assert_eq!(
+            serde_json::from_value::<WorkItem>(saved).unwrap(),
+            both,
+            "the ticket comes back"
+        );
     }
 
     #[test]

@@ -47,6 +47,7 @@ mod sidebar_peek;
 mod space_reorder;
 mod terminal_dock;
 mod terminal_panes;
+mod tickets;
 use terminal_panes::terminal_drag_ghost;
 mod title_tabs;
 mod unread;
