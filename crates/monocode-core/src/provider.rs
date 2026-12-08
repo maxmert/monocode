@@ -39,6 +39,17 @@ pub fn configure_idle_agents(limit: usize) {
 pub fn keep_idle_agents(ids: Vec<i64>) {
     parked::keep(ids);
 }
+static CLAUDE_ARTIFACTS: AtomicBool = AtomicBool::new(false);
+/// Opt-in: give Claude chats the claude.ai artifact tools (the
+/// `claude-artifacts` server). The Claude CLI loads them by itself only in
+/// its interactive terminal mode. A stream-json session gets them only with
+/// `CLAUDE_CODE_ARTIFACT=1`, a switch that Claude Code does not document.
+pub fn set_claude_artifacts(on: bool) {
+    CLAUDE_ARTIFACTS.store(on, Ordering::Relaxed);
+}
+pub fn claude_artifacts() -> bool {
+    CLAUDE_ARTIFACTS.load(Ordering::Relaxed)
+}
 pub fn discard_worktree(path: &Path) {
     parked::discard_worktree(path);
     opencode::discard_worktree(path);
@@ -1532,6 +1543,9 @@ fn provider_command(
                     "{\"mcpServers\":{}}",
                 ]);
             }
+            if claude_artifacts() && !settings.text_only {
+                command.env("CLAUDE_CODE_ARTIFACT", "1");
+            }
             let visual_server = (!settings.text_only)
                 .then(|| crate::visual_bridge::mcp_server(&settings.environment))
                 .flatten();
@@ -2059,6 +2073,31 @@ mod tests {
             model: None,
             settings: Default::default(),
         })
+    }
+    #[test]
+    fn claude_artifact_tools_are_opt_in_and_skip_text_only_helpers() {
+        let artifact_env = |on: bool, text_only: bool| {
+            set_claude_artifacts(on);
+            let mut request = Request {
+                kind: Kind::Claude,
+                binary: "unused".into(),
+                cwd: "/tmp".into(),
+                prompt: "Hello".into(),
+                provider_id: None,
+                model: None,
+                settings: Default::default(),
+            };
+            request.settings.text_only = text_only;
+            let command = provider_command(&request, false, false, None).unwrap();
+            let env: HashMap<_, _> = command.get_envs().collect();
+            env.get(std::ffi::OsStr::new("CLAUDE_CODE_ARTIFACT"))
+                .copied()
+                .flatten()
+                .map(|v| v.to_owned())
+        };
+        assert_eq!(artifact_env(true, false), Some("1".into()));
+        assert_eq!(artifact_env(true, true), None);
+        assert_eq!(artifact_env(false, false), None);
     }
     #[test]
     fn codex_file_changes_retain_every_edited_path() {

@@ -390,6 +390,7 @@ impl Shell {
         monocode_core::accounts::set_claude_entrypoint(
             self.workspace.preferences.claude_entrypoint,
         );
+        monocode_core::provider::set_claude_artifacts(self.workspace.preferences.claude_artifacts);
         if let Some(monos) = &self.monos {
             let prefs = self.workspace.preferences.clone();
             monos.update(cx, |m, cx| m.set_preferences(prefs, cx));

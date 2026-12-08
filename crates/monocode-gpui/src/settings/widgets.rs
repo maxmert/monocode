@@ -271,6 +271,7 @@ impl SettingsView {
                     | "mask-emails"
                     | "claude-hooks"
                     | "claude-entrypoint"
+                    | "claude-artifacts"
                     | "monos-enabled"
                     | "rail-monos-pinned"
                     | "mono-menu-bar-icon"

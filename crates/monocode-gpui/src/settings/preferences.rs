@@ -84,6 +84,8 @@ pub(crate) struct Preferences {
     pub claude_hooks: bool,
     /// Experimental: report Monocode instead of `sdk-cli` as Claude's entrypoint.
     pub claude_entrypoint: bool,
+    /// Experimental: give Claude chats the claude.ai artifact tools.
+    pub claude_artifacts: bool,
     pub binary_paths: HashMap<String, String>,
     pub disabled_skill_paths: Vec<String>,
     pub skill_source_paths: Vec<String>,
@@ -174,6 +176,7 @@ impl Default for Preferences {
             idle_agents: 3,
             claude_hooks: true,
             claude_entrypoint: false,
+            claude_artifacts: false,
             binary_paths: HashMap::new(),
             disabled_skill_paths: Vec::new(),
             skill_source_paths: Vec::new(),

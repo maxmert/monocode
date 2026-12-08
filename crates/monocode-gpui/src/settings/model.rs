@@ -496,6 +496,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "entrypoint sdk-cli label usage limit 5-hour window rate experimental",
     ),
     (
+        "claude-artifacts",
+        Section::Providers,
+        "Claude artifacts",
+        "artifact claude.ai page publish share link read edit rename experimental",
+    ),
+    (
         "idle-agents",
         Section::Providers,
         "Keep idle agents ready",

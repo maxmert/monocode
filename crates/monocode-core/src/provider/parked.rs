@@ -311,7 +311,8 @@ pub(super) fn key(request: &Request) -> String {
             .as_ref()
             .map(|mono| (&mono.root, &mono.mono.id)),
         request.settings.disable_claude_hooks,
-        crate::accounts::claude_entrypoint()
+        crate::accounts::claude_entrypoint(),
+        super::claude_artifacts()
     ])
     .to_string()
 }
