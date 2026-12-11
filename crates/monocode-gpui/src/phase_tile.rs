@@ -9,7 +9,7 @@ use gpui::{Context, Render, SharedString, Transformation, Window, percentage, pr
 /// What the tile shows when it isn't showing its chevron.
 #[derive(Clone, PartialEq)]
 pub(crate) enum Mark {
-    /// A kind of work, coloured as [`tab_tile::activity_face`] has it.
+    /// A kind of work, its glyph as [`tab_tile::activity_face`] has it.
     Work(&'static str),
     /// The provider that did the work, its logo by itself.
     Provider(SharedString),

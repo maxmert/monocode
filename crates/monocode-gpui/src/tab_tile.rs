@@ -462,38 +462,18 @@ pub(crate) const ACTIVITY_TILE: TileSize = TileSize {
     radius: 5.,
 };
 
-/// A transcript work phase's tile, coloured by the kind of work like an
-/// app icon: commands on a dark terminal tile, edits amber, reading and
-/// searching blue, sub-agents violet, the app's own visuals neutral.
-/// A work phase's tile face, its mark and the ink that suits other marks
-/// on it: white on a coloured tile, the theme's ink on a neutral one.
+/// A transcript work phase's mark: the glyph for the kind of work by
+/// itself, with no tile behind it, in the same muted ink as a provider's
+/// logo. Commands show a prompt; the app's own visuals keep the logo's
+/// colours. Also gives the ink for the chevron that replaces the mark.
 pub(crate) fn activity_face(glyph: &'static str) -> (Face, AnyElement, Hsla) {
-    let fill = |top: u32, bottom: u32| Face::Fill(gpui::rgb(top).into(), gpui::rgb(bottom).into());
-    let white = |name: &'static str, side: f32| {
-        gpui::svg()
-            .path(name)
-            .size(px(side))
-            .text_color(gpui::white())
-            .into_any_element()
+    let ink = content(0.6);
+    let mark = match glyph {
+        "monocode" => crate::activity::glyph("monocode", 14.).into_any_element(),
+        "terminal" => icon("prompt.svg", 14.).text_color(ink).into_any_element(),
+        other => icon(other, 14.).text_color(ink).into_any_element(),
     };
-    let ink: Hsla = gpui::white();
-    match glyph {
-        "terminal" => (fill(0x3A3A3C, 0x1C1C1E), white("prompt.svg", 12.), ink),
-        "pencil-line" => (fill(0xF6B44B, 0xE08A12), white("pencil-line", 12.), ink),
-        "search" => (fill(0x6AAEFF, 0x2F6FE4), white("search", 12.), ink),
-        "bot" => (fill(0xA98BF5, 0x7246E0), white("bot", 12.), ink),
-        // The app's own logo keeps its colours.
-        "monocode" => (
-            Face::Neutral,
-            crate::activity::glyph("monocode", 12.).into_any_element(),
-            tile_ink(),
-        ),
-        other => (
-            Face::Neutral,
-            icon(other, 12.).text_color(tile_ink()).into_any_element(),
-            tile_ink(),
-        ),
-    }
+    (Face::Bare, mark, ink)
 }
 
 /// A tile whose mark is being pushed out to the right by `incoming` sliding

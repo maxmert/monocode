@@ -5195,9 +5195,8 @@ impl TranscriptView {
                         d.pl(px(crate::activity::TILE_RAIL_INDENT))
                             .child(crate::activity::tile_rail(tail))
                     })
-                    // A lone step leads with a tile like a group's, coloured by
-                    // the kind of work; while it runs, its spinner sits there by
-                    // itself, with no tile behind it.
+                    // A lone step leads with the glyph for its kind of work, as a
+                    // group does; while it runs, its spinner sits there instead.
                     .when(tiled, |d| {
                         let tile = crate::tab_tile::ACTIVITY_TILE;
                         let lead = if loading {
