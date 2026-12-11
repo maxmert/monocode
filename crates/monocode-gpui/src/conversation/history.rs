@@ -99,7 +99,9 @@ impl Conversation {
             .transcript
             .update(cx, |view, cx| view.suspend_history(cx));
         self.history_unloaded = suspended;
-        if suspended && self.is_remote() {
+        if suspended && self.is_cloud() {
+            self.release_cloud_entries();
+        } else if suspended && self.is_remote() {
             self.release_remote_snapshot();
         }
         suspended
@@ -107,6 +109,10 @@ impl Conversation {
     /// Restore only the payload. A history cache miss must not replace live
     /// settings, queued state, composer text, attachments or provider controls.
     pub(super) fn reload_history(&mut self, cx: &mut Context<Self>) {
+        if self.is_cloud() {
+            self.read_cloud(true, cx);
+            return;
+        }
         if self.is_remote() {
             self.refresh_remote_snapshot(cx);
             return;

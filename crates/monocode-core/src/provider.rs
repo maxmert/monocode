@@ -60,6 +60,7 @@ pub fn forget_session(kind: Kind, provider_id: &str, account_id: &str, cwd: &Pat
         opencode::forget_session(provider_id, account_id, cwd);
     }
 }
+pub mod cloud_sessions;
 mod questions;
 pub mod remote_control;
 mod rewind;

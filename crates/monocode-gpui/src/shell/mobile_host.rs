@@ -398,8 +398,11 @@ impl Shell {
             .filter_map(|&id| {
                 let metadata = self.session_metadata(id, cx);
                 let summary = metadata.summary;
+                // The phone gets only monocode's own sessions. A cloud
+                // session belongs to claude.ai.
                 if summary.archived
                     || !summary.has_messages
+                    || self.is_cloud_row(id)
                     || self.orchestration_worker(id)
                     || self
                         .monos
@@ -643,7 +646,7 @@ impl Shell {
             .find(|(_, persisted)| *persisted == id)
             .map(|(id, _)| *id)
             .or_else(|| locked(&self.store).ok()?.resolve_existing_session_id(id))
-            .filter(|id| self.session_summaries.contains_key(id))
+            .filter(|id| self.session_summaries.contains_key(id) && !self.is_cloud_row(*id))
             .ok_or("Session is no longer available")?;
         Ok(Target::Session(session))
     }

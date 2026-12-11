@@ -4,6 +4,8 @@ mod attachment_drop;
 mod background_tasks;
 mod btw;
 mod changes_shelf;
+mod cloud;
+pub(crate) use cloud::Link as CloudLink;
 mod commands;
 pub(crate) mod composer_features;
 mod composer_shelf;
@@ -153,6 +155,9 @@ pub(crate) struct Conversation {
     _btw_observer: Option<Subscription>,
     pub(crate) summary: Session,
     remote_state: remote::State,
+    /// Set for a claude.ai cloud session. Then the tab reads and sends with
+    /// the Claude CLI, and it never runs a local turn.
+    cloud: Option<cloud::State>,
     remote_plans: remote_plans::State,
     store: Database,
     pub(crate) transcript: Entity<TranscriptView>,
@@ -739,6 +744,7 @@ impl Conversation {
             response_request: None,
             summary,
             remote_state: remote::State::default(),
+            cloud: None,
             remote_plans: remote_plans::State::default(),
         }
     }
@@ -758,6 +764,10 @@ impl Conversation {
         Arc::new(move |before, all| locked(&store)?.load_before(id, before, all))
     }
     pub(crate) fn load(&mut self, cx: &mut Context<Self>) {
+        if self.is_cloud() {
+            self.load_cloud(cx);
+            return;
+        }
         if self.is_remote() {
             self.load_remote(cx);
             return;
@@ -928,6 +938,10 @@ impl Conversation {
     /// preference: queued when it steers, steering when it queues.
     fn send_follow_up(&mut self, invert: bool, cx: &mut Context<Self>) {
         self.voice_before_send(cx);
+        if self.is_cloud() {
+            self.send_cloud(cx);
+            return;
+        }
         if self.is_remote() && self.remote_send_guard(cx) {
             return;
         }
@@ -1077,6 +1091,11 @@ impl Conversation {
         )
     }
     fn launch_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
+        // A cloud session runs its turns where it is. Nothing here may start
+        // a local turn for it in the project's working copy.
+        if self.is_cloud() {
+            return;
+        }
         if self.stopping {
             let mode = if self.settings.orchestrator {
                 Some("orchestrator")
@@ -2001,7 +2020,7 @@ impl Conversation {
         true
     }
     fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
-        if cfg!(test) {
+        if cfg!(test) || self.is_cloud() {
             return;
         }
         let kind = Kind::from_id(&self.summary.provider);
@@ -2066,6 +2085,10 @@ impl Conversation {
         cx.notify();
     }
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if self.is_cloud() {
+            // The store keeps nothing of a cloud session.
+            return;
+        }
         self.sync_remote_control(cx);
         self.settings.revision = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2926,6 +2949,9 @@ impl Conversation {
     // Composer.tsx in the inset layout: a frosted, rounded box holding the
     // field and its toolbar, with the workspace bar sitting under it.
     fn composer(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.is_cloud() {
+            return self.cloud_composer(window, cx);
+        }
         let radius = COMPOSER_RADIUS;
         let command = if self.follow_ups.draft_selected {
             Some(input::Command::Draft)
@@ -3442,6 +3468,7 @@ impl Conversation {
             .then(|| self.follow_up_action(alternate, cx))
             .flatten();
         let enabled = !self.attaching
+            && !self.cloud_sending()
             && (!self.preparing_worktree || self.busy || self.stopping)
             && (busy || (has_value && self.loaded))
             && (busy || !draft || (!self.busy && self.follow_ups.state.draft.is_none()));

@@ -316,6 +316,30 @@ impl Accounts {
     pub(crate) fn selected(&self, kind: Kind, project: &str) -> Profile {
         self.profile(&self.book.selected(kind, project))
     }
+    /// The folder of every account of `kind` on this computer, such as the
+    /// `~/.claude` of a Claude Code terminal and the folder of each monocode
+    /// account. A removed account can leave its folder, and that folder is in
+    /// the list too. Each folder is in the list once.
+    pub(crate) fn homes(&self, kind: Kind) -> Vec<PathBuf> {
+        let mut homes: Vec<PathBuf> = self
+            .book
+            .list(kind)
+            .iter()
+            .filter_map(|account| self.profile(&account.id).home(kind).ok())
+            .collect();
+        let folders = self.root.join("provider-accounts").join(kind.id());
+        if let Ok(entries) = std::fs::read_dir(folders) {
+            homes.extend(
+                entries
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .map(|entry| entry.path()),
+            );
+        }
+        homes.sort();
+        homes.dedup();
+        homes
+    }
     /// React's `accountStatus`: a tone, a word, and an optional detail.
     pub(crate) fn status(&self, kind: Kind, id: &str) -> Status {
         let key = Key::new(kind, self.profile(id), None);
@@ -875,6 +899,43 @@ impl Drop for Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scan for this computer's Remote Control sessions reads these
+    /// folders: the default `~/.claude`, the account "work", and the folder
+    /// that the removed account "old" left.
+    #[gpui::test]
+    fn homes_name_each_account_folder_once(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!(
+            "monocode-account-homes-{}",
+            monocode_core::mono::new_id()
+        ));
+        let claude = root.join("provider-accounts").join("claude");
+        std::fs::create_dir_all(claude.join("work")).unwrap();
+        std::fs::create_dir_all(claude.join("old")).unwrap();
+        std::fs::write(claude.join("notes.txt"), "").unwrap();
+        let book = Book {
+            accounts: vec![Account {
+                id: "work".into(),
+                provider: "claude".into(),
+                label: "Work".into(),
+            }],
+            ..Default::default()
+        };
+        let store: Database = Arc::new(std::sync::Mutex::new(
+            monocode_core::store::Store::open(Path::new(":memory:")).unwrap(),
+        ));
+        let center = cx.new(|cx| Accounts::new(root.clone(), book, store, cx));
+        let homes = center.read_with(cx, |center, _| center.homes(Kind::Claude));
+        let mut expected = vec![
+            Profile::default().home(Kind::Claude).unwrap(),
+            claude.join("old"),
+            claude.join("work"),
+        ];
+        expected.sort();
+        assert_eq!(homes, expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn usage_cache_preserves_stale_data_on_errors_and_separates_accounts_and_pi_billing() {
         let snapshot = Snapshot {

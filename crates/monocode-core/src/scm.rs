@@ -370,6 +370,26 @@ pub fn github_repo(cwd: &Path) -> Result<String, String> {
     github_repo_for(&expand_home(cwd))
 }
 
+/// The GitHub `owner/name` of the working copy's git remotes, read without
+/// the network or `gh`: `origin` first, then the other remotes. `None` when
+/// no remote is on github.com.
+///
+/// Example: the project `~/code/web` has `origin`
+/// `git@github.com:acme/web.git`, so its slug is `acme/web`, and its
+/// Sessions list shows the claude.ai cloud sessions of `acme/web`.
+pub fn github_remote_slug(cwd: &Path) -> Option<String> {
+    if remote_workspace::is_remote(cwd) {
+        return None;
+    }
+    let root = expand_home(cwd);
+    let mut names = git_remote_names(&root);
+    names.sort_by_key(|name| name != "origin");
+    names.iter().find_map(|name| {
+        git_run(&root, &["remote", "get-url", "--", name])
+            .and_then(|url| crate::provider::cloud_sessions::github_slug(url.trim()))
+    })
+}
+
 /// Create a GitHub pull request with `gh` and return its URL.
 pub fn pr_create(
     cwd: &Path,

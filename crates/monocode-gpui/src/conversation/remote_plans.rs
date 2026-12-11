@@ -131,7 +131,7 @@ impl Conversation {
         build: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_remote() {
+        if !self.is_remote() || self.is_cloud() {
             return;
         }
         if !build {

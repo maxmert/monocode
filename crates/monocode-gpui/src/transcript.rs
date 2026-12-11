@@ -752,6 +752,9 @@ pub(crate) struct TranscriptView {
     pub(crate) target_action: Option<(usize, monocode_core::response::TransferKind)>,
     document: bool,
     side_question: bool,
+    /// The chat shows a session that runs in another place, such as a
+    /// claude.ai cloud session. It offers no Edit last message.
+    foreign: bool,
     pub(crate) file_link_base: Option<String>,
     expanded: HashSet<usize>,
     agent_panels: tasks::AgentPanels,
@@ -806,6 +809,9 @@ pub(crate) struct TranscriptView {
 impl TranscriptView {
     pub(crate) fn side_question(&mut self) {
         self.side_question = true;
+    }
+    pub(crate) fn foreign(&mut self) {
+        self.foreign = true;
     }
     pub(crate) fn activity(rows: Vec<Row>, cx: &mut Context<Self>) -> Self {
         let mut view = Self::new();
@@ -1416,6 +1422,7 @@ impl TranscriptView {
             .when(
                 !self.mono
                     && !self.side_question
+                    && !self.foreign
                     && !self.streaming
                     && monocode_core::provider::supports_rewind(
                         monocode_core::provider::Kind::from_id(&self.provider),
@@ -2567,6 +2574,7 @@ impl TranscriptView {
             target_action: None,
             document: false,
             side_question: false,
+            foreign: false,
             file_link_base: None,
             expanded: HashSet::new(),
             agent_panels: Default::default(),
@@ -2826,6 +2834,10 @@ impl TranscriptView {
         } else {
             cx.notify();
         }
+    }
+    /// True while a tab or a pane shows this transcript.
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible
     }
     pub(crate) fn visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {

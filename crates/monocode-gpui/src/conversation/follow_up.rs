@@ -135,6 +135,9 @@ impl Conversation {
         self.save_follow_ups(cx);
     }
     pub(super) fn save_message_draft(&mut self, cx: &mut Context<Self>) {
+        if self.is_cloud() {
+            return;
+        }
         if self.is_remote() {
             self.remote_save_draft(cx);
             return;
@@ -200,6 +203,9 @@ impl Conversation {
         cx.emit(SessionChanged);
     }
     pub(super) fn draft_action(&mut self, send: bool, cx: &mut Context<Self>) {
+        if self.is_cloud() {
+            return;
+        }
         if self.is_remote() {
             self.remote_draft_action(send, cx);
             return;

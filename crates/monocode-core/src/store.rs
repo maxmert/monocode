@@ -50,13 +50,39 @@ pub struct Reminder {
     pub fired_at: Option<u64>,
 }
 
+/// The error of a write for a row that this store does not keep.
+const FOREIGN_SESSION: &str =
+    "This session belongs to claude.ai. Monocode shows it but does not store it.";
+
+/// The app's id for the claude.ai cloud session `session_id` in the Sessions
+/// list of `project`. It is negative, as the id of an SSH remote session,
+/// and the store keeps no row for it. Two clones of one GitHub repository
+/// each get their own row for a session.
+pub fn cloud_session_handle(project: &str, session_id: &str) -> i64 {
+    -shared::handle(&format!("cloud:{project}\n{session_id}"))
+}
+
 pub struct Store {
     conn: Connection,
     path: std::path::PathBuf,
     shared: Option<shared::Shared>,
 }
 impl Store {
+    /// True for a negative id with no SSH remote session behind it: a row
+    /// that the app shows but this store does not keep, such as a claude.ai
+    /// cloud session. Every write for such an id is refused, so a missed
+    /// check in the app cannot store a cloud session's rows as a local chat.
+    pub fn is_foreign_session(&self, id: i64) -> Result<bool, String> {
+        Ok(id < 0 && self.remote_session(id)?.is_none())
+    }
+    fn refuse_foreign(&self, id: i64) -> Result<(), String> {
+        if self.is_foreign_session(id)? {
+            return Err(FOREIGN_SESSION.into());
+        }
+        Ok(())
+    }
     pub fn reset_provider_id_if(&self, id: i64, expected: Option<&str>) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         if self.shared.is_some() {
             return self.shared_reset_provider_id_if(id, expected);
         }
@@ -301,6 +327,10 @@ impl Store {
             .transpose()
     }
     pub fn save_context_usage(&self, id: i64, usage: &crate::context::Usage) -> Result<(), String> {
+        if self.is_foreign_session(id)? {
+            // The app keeps no settings for a row that this store does not keep.
+            return Ok(());
+        }
         if self.shared.is_some() {
             return self.shared_patch(
                 id,
@@ -366,6 +396,19 @@ impl Store {
         id: i64,
         settings: &crate::agent::Settings,
     ) -> Result<(), String> {
+        if self.is_foreign_session(id)? {
+            // The app keeps no settings for a row that this store does not keep.
+            return Ok(());
+        }
+        self.write_agent_settings(id, settings)
+    }
+    /// [`Self::save_agent_settings`] without the check, for an SSH remote
+    /// session that the store records right after its settings.
+    fn write_agent_settings(
+        &self,
+        id: i64,
+        settings: &crate::agent::Settings,
+    ) -> Result<(), String> {
         if id < 0 || self.remote_session(id)?.is_some() {
             return self.save_setting(
                 &format!("remote-agent:{id}"),
@@ -395,6 +438,7 @@ impl Store {
         self.save_agent_settings(id, settings)
     }
     pub fn change_provider(&self, id: i64, provider: &str) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         if let Some(mut remote) = self.remote_session(id)? {
             if remote.summary.provider != provider {
                 // The host fixes the harness at creation, as React's remote view does.
@@ -777,6 +821,7 @@ impl Store {
         rows: &[Row],
         message_id: Option<&str>,
     ) -> Result<(), String> {
+        self.refuse_foreign(session)?;
         if self.remote_session(session)?.is_some() {
             return Err("Remote transcripts are owned by the host".into());
         }
@@ -821,6 +866,7 @@ impl Store {
     }
     /// Archiving preserves the transcript, provider context and configuration.
     pub fn set_archived(&self, id: i64, archived: bool) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         if self.remote_session(id)?.is_some() {
             return self.patch_remote_session(id, serde_json::json!({"archived": archived}));
         }
@@ -837,6 +883,9 @@ impl Store {
         Ok(())
     }
     pub fn set_pinned(&self, ids: &[i64], pinned: bool) -> Result<(), String> {
+        for id in ids {
+            self.refuse_foreign(*id)?;
+        }
         let any_remote = ids
             .iter()
             .map(|id| self.remote_session(*id).map(|remote| remote.is_some()))
@@ -872,6 +921,7 @@ impl Store {
         id: i64,
         item: Option<&crate::session_groups::WorkItem>,
     ) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         if self.remote_session(id)?.is_some() {
             return self.patch_remote_session(id, serde_json::json!({"linkedWorkItem": item}));
         }
@@ -1027,6 +1077,7 @@ impl Store {
     }
     /// Deletes the conversation, its settings, reminder and folder for good.
     pub fn delete(&mut self, id: i64) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         // Resolve the folder first; the persisted id is gone after deletion.
         let dir = self.thread_dir(id).ok().flatten();
         self.delete_rows(id)?;
@@ -1065,6 +1116,7 @@ impl Store {
         tx.commit().map_err(|e| e.to_string())
     }
     pub fn provider_id(&self, id: i64, provider_id: &str) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         if self.shared.is_some() {
             return self.shared_patch(
                 id,
@@ -1130,6 +1182,7 @@ impl Store {
         Ok(changed)
     }
     pub fn reset_provider_id(&self, id: i64) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         if self.shared.is_some() {
             return self.shared_patch(id, &[("provider_session_id", serde_json::Value::Null)]);
         }
@@ -1143,6 +1196,7 @@ impl Store {
         Ok(())
     }
     pub fn title(&self, id: i64, title: &str) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         if self.remote_session(id)?.is_some() {
             return self.patch_remote_session(id, serde_json::json!({"title": title}));
         }
@@ -1160,6 +1214,7 @@ impl Store {
     }
     /// A late generated title cannot replace a manual rename or recreate a deleted session.
     pub fn replace_title(&self, id: i64, expected: &str, title: &str) -> Result<bool, String> {
+        self.refuse_foreign(id)?;
         if self.shared.is_some() {
             return self.shared_replace_title(id, expected, title);
         }
@@ -1176,6 +1231,40 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cloud_session_id_gets_no_write() {
+        let mut store = super::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let id = super::cloud_session_handle("/code/web", "cse_01ABC");
+        assert_ne!(id, super::cloud_session_handle("/code/web-2", "cse_01ABC"));
+        assert!(id < 0);
+        assert!(store.is_foreign_session(id).unwrap());
+        let row = crate::transcript::Row {
+            role: "user".into(),
+            text: "Fix the login page".into(),
+            first: true,
+            sent_at: None,
+        };
+        assert!(store.write_rows(id, 0, &[row]).is_err());
+        assert!(store.title(id, "Login fix").is_err());
+        assert!(store.set_archived(id, true).is_err());
+        assert!(store.set_pinned(&[id], true).is_err());
+        assert!(store.change_provider(id, "codex").is_err());
+        assert!(store.provider_id(id, "thread").is_err());
+        assert!(store.delete(id).is_err());
+        // Settings of the tab stay in memory only.
+        store
+            .save_agent_settings(id, &crate::agent::Settings::default())
+            .unwrap();
+        assert!(store.agent_settings(id).unwrap().is_none());
+        assert!(store
+            .setting(&format!("remote-agent:{id}"))
+            .unwrap()
+            .is_none());
+        // A local session is not foreign.
+        let local = store.create("claude", "/project").unwrap();
+        assert!(!store.is_foreign_session(local.id).unwrap());
+    }
+
     #[test]
     fn removed_worktree_keeps_history_and_requires_reattachment() {
         let mut store = super::Store::open(std::path::Path::new(":memory:")).unwrap();

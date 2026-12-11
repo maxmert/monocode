@@ -35,6 +35,50 @@ in Claude's public documentation. It was checked live with Claude CLI 2.1.328
 (Nov 19): turning it on, a turn from the Claude app, a live model switch and
 turning it off. The full native flow still needs a live check.
 
+[Claude cloud sessions](cloud-sessions.md) also use control requests that are
+not in Claude's public documentation. The parsers come from the CLI's schema
+errors and from the code of the Claude Code IDE extension 2.1.341. The first
+live use (Dec 11) found three faults: a tab showed no turns, the rows had no
+connected mark, and monocode's own Remote Control sessions showed two times.
+Monocode now says in the tab why it has no rows, marks a connected session
+green, and finds this computer's Remote Control sessions in the local
+transcripts. These assumptions need a live check:
+
+- The transcript pages come oldest first, and the entries keep their order
+  across pages. If not, the turns of a long session show in the wrong order.
+- `get_cloud_session` gives a `status`. If not, a tab knows the status only
+  from the sidebar list, which can be five minutes old. Then a tab tells you
+  late that the session waits for an answer.
+- A read with the cursor of the last page gives that page and the newer
+  entries. If not, the new turns do not show until you open the tab again.
+- The `cse_…` and `session_…` ids of one session end with the same text.
+  The IDE extension makes `session_X` from `cse_X`, and three local
+  transcripts that name both forms agree. If not, a monocode chat with Remote
+  Control on shows a second time in the sidebar.
+- `get_cloud_session_transcript` gives the stored turns of a Remote Control
+  session. The claude.ai app says of some Remote Control sessions that their
+  history is not in the cloud. If a tab says "Claude Code gives no stored
+  turns", that is the cause, and such a tab can only send.
+- A list row has `connection_status` with the word `connected`. The CLI
+  2.1.345 schema names a third status word beside `lifecycle_status` and
+  `worker_status`, but not its key; the claude.ai app reads
+  `connection_status`. If the rows have no such word, a row is green only
+  while a turn runs.
+- Claude Code writes a `bridge-session` line with `bridgeSessionId` into the
+  local transcript of each session that it shares with Remote Control
+  (checked in the local transcripts, Dec 11). If a later version stops, the
+  sessions of this computer show two times again.
+- A Remote Control row (`environment_kind` `bridge`) has a `repository`. The
+  schema says only that `repository` comes from the session's first git
+  source. If a Remote Control row has none, no project shows Remote Control
+  sessions.
+- `claude -p --cloud <id>` takes the id of a Remote Control session. If not,
+  a send to a Remote Control session fails. The tab shows the CLI's error and
+  puts the text back into the composer.
+
+The tests use a fake `claude` that answers in the shape of this reading of
+the schema. So they check monocode's own code, not the protocol.
+
 ## Application work
 
 | Area | Remaining verification or work |

@@ -86,6 +86,8 @@ pub(crate) struct Preferences {
     pub claude_entrypoint: bool,
     /// Experimental: give Claude chats the claude.ai artifact tools.
     pub claude_artifacts: bool,
+    /// Experimental: list a project's claude.ai/code sessions in its sidebar.
+    pub claude_cloud_sessions: bool,
     pub binary_paths: HashMap<String, String>,
     pub disabled_skill_paths: Vec<String>,
     pub skill_source_paths: Vec<String>,
@@ -177,6 +179,7 @@ impl Default for Preferences {
             claude_hooks: true,
             claude_entrypoint: false,
             claude_artifacts: false,
+            claude_cloud_sessions: true,
             binary_paths: HashMap::new(),
             disabled_skill_paths: Vec::new(),
             skill_source_paths: Vec::new(),

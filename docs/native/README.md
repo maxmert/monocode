@@ -25,6 +25,10 @@ or ask a Mono directly. See [session visuals](visuals.md) and the
 To continue a Claude conversation from the Claude app on your phone, type `/rc`
 in the composer. See [Claude Remote Control](remote-control.md).
 
+The **Sessions** list of a project also shows the claude.ai/code sessions of
+its GitHub repository. Open one to read it and send messages to it. See
+[Claude cloud sessions](cloud-sessions.md).
+
 ## Monos
 
 A Mono's **Overview** tab brings together its current activity, a contribution

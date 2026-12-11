@@ -7,6 +7,7 @@ mod classic_sidebar;
 #[cfg(test)]
 mod classic_surface_tests;
 mod classic_surfaces;
+mod cloud_sessions;
 mod file_panes;
 mod github_star;
 mod idle_agents;
@@ -668,6 +669,9 @@ pub(crate) struct Shell {
     remote_refreshing: bool,
     remote_marks: HashMap<i64, (bool, bool)>,
     _remote_clock: gpui::Task<()>,
+    /// claude.ai cloud sessions in the Sessions lists.
+    cloud: cloud_sessions::State,
+    _cloud_clock: gpui::Task<()>,
     sessions: HashMap<i64, Entity<Conversation>>,
     /// Lightweight history index; only opened or previewed chats own GPUI entities.
     session_summaries: HashMap<i64, Session>,
@@ -920,6 +924,19 @@ impl Shell {
                 }
             }
         });
+        let cloud_clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+                if this
+                    .update(cx, |this, cx| this.tick_cloud_sessions(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let metadata: Vec<_> = summaries.iter().map(|s| (s.id, s.cwd.clone())).collect();
         let workspace = Workspace::restore(saved.as_deref(), &metadata, &cwd);
         // The sessions that waited in Review before the restart wait on.
@@ -1073,6 +1090,8 @@ impl Shell {
             remote_refreshing: false,
             remote_marks: HashMap::new(),
             _remote_clock: remote_clock,
+            cloud: Default::default(),
+            _cloud_clock: cloud_clock,
             sessions: HashMap::new(),
             session_summaries: HashMap::new(),
             draft_sessions: sidebar_metadata.drafts,
@@ -1425,7 +1444,12 @@ impl Shell {
         let appearance = self.appearance(&summary.cwd);
         let worktree = self.session_worktrees.get(&id).cloned().flatten();
         let view = cx.new(|cx| Conversation::new(summary, self.store.clone(), cx));
+        let cloud = self.cloud_link(id);
         view.update(cx, |view, cx| {
+            // A cloud row reads and sends with its account from the start.
+            if let Some(link) = cloud {
+                view.set_cloud(link, cx);
+            }
             // Events may arrive before the first asynchronous agent load. Seed
             // the indexed working directory so those events cannot erase it.
             view.restore_worktree(worktree, None, cx);
@@ -1445,6 +1469,7 @@ impl Shell {
                 };
                 this.session_worktrees
                     .insert(id, view.read(cx).settings.worktree_cwd.clone());
+                this.sync_cloud_mark(id, cx);
                 // A finished turn may have edited files or moved to a worktree.
                 if this.workspace.active == Some(id) {
                     this.sync_git(cx);
@@ -1554,7 +1579,8 @@ impl Shell {
         self.tab_marks[&id].update(cx, |mark, cx| mark.set(&provider, tab_state, cx));
     }
     fn toggle_archive(&mut self, id: i64, cx: &mut Context<Self>) {
-        if !self.archiving.insert(id) {
+        // A cloud session is archived on claude.ai, not here.
+        if self.is_cloud_row(id) || !self.archiving.insert(id) {
             return;
         }
         self.close_preview(cx);
@@ -6395,6 +6421,15 @@ impl Shell {
         let remote = session
             .remote_control()
             .map(|state| remote_control::remote_control_badge("session-remote", id, state, 12.));
+        let cloud = self.cloud.rows.get(&id).map(|row| {
+            cloud_sessions::cloud_badge(
+                "session-cloud",
+                id,
+                row.session.is_remote_control(),
+                row.session.is_connected(),
+                12.,
+            )
+        });
         let body = if compact {
             div()
                 .w_full()
@@ -6404,6 +6439,7 @@ impl Shell {
                 .child(mark)
                 .child(title)
                 .children(remote)
+                .children(cloud)
                 .when(has_badges, |d| d.child(badges))
                 .child(suffix)
                 .into_any_element()
@@ -6425,6 +6461,7 @@ impl Shell {
                         })
                         .child(title)
                         .children(remote)
+                        .children(cloud)
                         .child(suffix),
                 )
                 .child(
@@ -8182,6 +8219,25 @@ impl Shell {
                     .map(|state| {
                         remote_control::remote_control_badge("title-tab-remote", id, state, 12.)
                     });
+                // A tab of a cloud session shows its cloud or globe.
+                let cloud = (tab_width(&TitleTab::Session(id)) >= NARROW_TAB)
+                    .then(|| {
+                        self.workspace
+                            .layout(id)
+                            .leaf_ids()
+                            .into_iter()
+                            .find_map(|pane| self.cloud.rows.get(&pane).map(|row| (pane, row)))
+                            .map(|(pane, row)| {
+                                cloud_sessions::cloud_badge(
+                                    "title-tab-cloud",
+                                    pane,
+                                    row.session.is_remote_control(),
+                                    row.session.is_connected(),
+                                    12.,
+                                )
+                            })
+                    })
+                    .flatten();
                 let tab = div()
                     .id(("tab", id as usize))
                     .debug_selector(move || format!("title-tab-{id}"))
@@ -8238,7 +8294,8 @@ impl Shell {
                                 active,
                                 hovered,
                             ))
-                            .children(remote),
+                            .children(remote)
+                            .children(cloud),
                     )
                     .when(close, |d| {
                         d.child(

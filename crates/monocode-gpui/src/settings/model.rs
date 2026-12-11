@@ -502,6 +502,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "artifact claude.ai page publish share link read edit rename experimental",
     ),
     (
+        "claude-cloud-sessions",
+        Section::Providers,
+        "Claude cloud sessions",
+        "cloud remote session claude.ai code web remote control github repository sidebar watch chat experimental",
+    ),
+    (
         "idle-agents",
         Section::Providers,
         "Keep idle agents ready",

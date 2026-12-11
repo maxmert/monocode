@@ -61,6 +61,11 @@ impl Conversation {
         cx.notify();
     }
 
+    /// The Remote Control link of this chat while Remote Control is on.
+    pub(crate) fn remote_control_link(&self) -> Option<&Link> {
+        self.remote_control.link.as_ref()
+    }
+
     pub(crate) fn remote_control_on(&self) -> bool {
         self.remote_control.link.is_some() || self.remote_control.on_first_turn
     }

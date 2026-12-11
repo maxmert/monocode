@@ -29,6 +29,10 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A cloud session's answers stay with it: no handoff or fork here.
+        if self.is_cloud() {
+            return;
+        }
         self.make_response_menu(turn, kind, anchor.clone(), None, window, cx);
         let remote = self.is_remote().then(|| self.summary.cwd.clone());
         let hidden = cx

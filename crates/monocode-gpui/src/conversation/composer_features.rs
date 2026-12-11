@@ -201,7 +201,7 @@ impl Conversation {
         if images.is_empty() {
             return false;
         }
-        if self.attaching {
+        if self.refuse_cloud_files(cx) || self.attaching {
             return true;
         }
         self.attaching = true;
@@ -244,6 +244,9 @@ impl Conversation {
         true
     }
     pub(super) fn add_attachments(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.refuse_cloud_files(cx) {
+            return;
+        }
         for path in paths {
             if !self.attachments.contains(&path) && !self.pending_attachments.contains(&path) {
                 self.pending_attachments.push(path);

@@ -75,6 +75,7 @@ impl Store {
             .filter(|reason| !reason.is_empty()))
     }
     pub fn mark_edit_recovery_required(&self, id: i64) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         self.save_setting(&format!("edit-recovery:{id}"),"A previous edit changed provider context before local history could be reconciled. Start a new conversation; the saved history is preserved here.")
     }
     fn clear_edit_recovery(&self, id: i64) -> Result<(), String> {
@@ -87,6 +88,7 @@ impl Store {
         expected: &[Row],
         turn_id: Option<&str>,
     ) -> Result<EditSnapshot, String> {
+        self.refuse_foreign(id)?;
         if let Some(reason) = self.edit_recovery_reason(id)? {
             return Err(reason);
         }
@@ -209,6 +211,7 @@ impl Store {
         edit: &EditSnapshot,
         provider_id: &str,
     ) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         // This API is called only after provider confirmation. A failed local
         // transaction or crash must leave a durable guard against resuming it.
         self.mark_edit_recovery_required(id)?;

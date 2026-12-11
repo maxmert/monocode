@@ -272,6 +272,7 @@ impl SettingsView {
                     | "claude-hooks"
                     | "claude-entrypoint"
                     | "claude-artifacts"
+                    | "claude-cloud-sessions"
                     | "monos-enabled"
                     | "rail-monos-pinned"
                     | "mono-menu-bar-icon"

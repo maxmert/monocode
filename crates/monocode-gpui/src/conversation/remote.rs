@@ -21,11 +21,15 @@ impl State {
     }
 }
 impl Conversation {
+    /// True for an SSH remote session and for a claude.ai cloud session. Both
+    /// run their turns away from this computer, so the local-only actions
+    /// (git, worktrees, modes, titles) skip both. A path that starts SSH
+    /// work checks `is_cloud` first.
     pub(super) fn is_remote(&self) -> bool {
-        self.summary.cwd.starts_with("remote://")
+        self.summary.cwd.starts_with("remote://") || self.is_cloud()
     }
     pub(crate) fn remote_connection_error(&mut self, error: &str, cx: &mut Context<Self>) {
-        if self.is_remote() && !self.busy {
+        if self.is_remote() && !self.is_cloud() && !self.busy {
             self.remote_state.online = false;
             self.remote_state.error = Some(error.into());
             self.status = error.into();
@@ -333,6 +337,7 @@ impl Conversation {
     }
     pub(super) fn remote_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.is_remote()
+            || self.is_cloud()
             || self.busy
             || (self.remote_state.error.is_none() && !self.remote_state.pending)
         {

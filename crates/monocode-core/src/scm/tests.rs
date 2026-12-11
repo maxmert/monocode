@@ -67,6 +67,35 @@ fn file(dir: &Path, relative: &str) -> ChangedFile {
 }
 
 #[test]
+fn github_remote_slug_prefers_origin_and_skips_other_hosts() {
+    let dir = tmp();
+    assert!(init_git(dir.path(), "main"));
+    assert_eq!(github_remote_slug(dir.path()), None);
+    assert!(git(
+        dir.path(),
+        &[
+            "remote",
+            "add",
+            "fork",
+            "https://github.com/someone/web.git"
+        ]
+    ));
+    assert!(git(
+        dir.path(),
+        &["remote", "add", "mirror", "https://gitlab.com/acme/web.git"]
+    ));
+    assert_eq!(
+        github_remote_slug(dir.path()).as_deref(),
+        Some("someone/web")
+    );
+    assert!(git(
+        dir.path(),
+        &["remote", "add", "origin", "git@github.com:acme/web.git"]
+    ));
+    assert_eq!(github_remote_slug(dir.path()).as_deref(), Some("acme/web"));
+}
+
+#[test]
 fn review_versions_invalidate_only_changed_file_sides() {
     let dir = tmp();
     let root = dir.path();

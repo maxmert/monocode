@@ -401,7 +401,8 @@ impl Store {
             _ => {}
         }
         if let Some(settings) = settings_to_save {
-            self.save_agent_settings(id, &settings)?;
+            // The session is not in `SESSIONS` yet, so the checked save skips it.
+            self.write_agent_settings(id, &settings)?;
         }
         let remote = RemoteSession {
             summary: summary.clone(),

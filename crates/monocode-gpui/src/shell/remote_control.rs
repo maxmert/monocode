@@ -3,6 +3,11 @@ use super::*;
 use crate::conversation::RemoteMark;
 use monocode_core::provider::remote_control::{self as rc, Notice};
 
+/// The green of a connected mark: emerald-400, as the composer's Remote chip.
+pub(super) fn connected_color() -> gpui::Hsla {
+    gpui::Hsla::from(rgb(0x00d492))
+}
+
 /// The phone that marks a conversation with Remote Control in the sidebar
 /// and the tabs: green while the Claude app is connected, grey while it waits.
 pub(super) fn remote_control_badge(
@@ -12,11 +17,7 @@ pub(super) fn remote_control_badge(
     side: f32,
 ) -> AnyElement {
     let (label, color) = match mark {
-        RemoteMark::Connected => (
-            "Remote Control, connected",
-            // emerald-400, as the composer's Remote chip
-            gpui::Hsla::from(rgb(0x00d492)),
-        ),
+        RemoteMark::Connected => ("Remote Control, connected", connected_color()),
         RemoteMark::Waiting => ("Remote Control, waiting for the Claude app", content(0.45)),
     };
     div()

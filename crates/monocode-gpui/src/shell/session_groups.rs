@@ -362,12 +362,13 @@ impl Shell {
     }
 
     fn session_menu_ids(&self, id: i64, cx: &App) -> Vec<i64> {
-        if !self.selected_sessions.contains(&id) {
+        if !self.selected_sessions.contains(&id) || self.is_cloud_row(id) {
             return vec![id];
         }
+        // claude.ai owns its cloud rows: a group action skips them.
         self.sidebar_session_ids(cx)
             .into_iter()
-            .filter(|id| self.selected_sessions.contains(id))
+            .filter(|id| self.selected_sessions.contains(id) && !self.is_cloud_row(*id))
             .collect()
     }
     pub(super) fn clear_context_selection(&mut self) {
@@ -424,6 +425,9 @@ impl Shell {
         cx.notify();
     }
     pub(super) fn session_menu_items(&self, id: i64, cx: &App) -> Vec<MenuItem> {
+        if self.is_cloud_row(id) {
+            return self.cloud_menu_items();
+        }
         let summary = self.session_metadata(id, cx).summary;
         let ids = self.session_menu_ids(id, cx);
         let multiple = ids.len() > 1;
@@ -519,6 +523,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !self.session_summaries.contains_key(&id) {
+            return;
+        }
+        if self.is_cloud_row(id) {
+            self.run_cloud_menu(id, action, cx);
             return;
         }
         let summary = self.session_metadata(id, cx).summary.clone();
@@ -774,6 +782,10 @@ impl Shell {
     }
 
     pub(super) fn delete_session(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        // A cloud session is deleted on claude.ai, not here.
+        if self.is_cloud_row(id) {
+            return;
+        }
         if self.workspace.review_owners.iter().any(|(pane, owner)| {
             *owner == id
                 && (self.workspace.tab_of(*pane).is_some()
@@ -900,6 +912,9 @@ impl Shell {
     }
 
     fn start_rename(&mut self, target: RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(target, RenameTarget::Session(id) if self.is_cloud_row(id)) {
+            return;
+        }
         self.close_preview(cx);
         let text = match &target {
             RenameTarget::Session(id) => self.session_metadata(*id, cx).display_title(),
@@ -1673,6 +1688,9 @@ impl Shell {
     }
 
     fn open_link_dialog(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_cloud_row(id) {
+            return;
+        }
         self.close_preview(cx);
         // The dialog edits the GitHub link. A ticket alone has no GitHub
         // link to show.

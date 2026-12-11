@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 impl Store {
     pub fn set_automation_id(&self, id: i64, automation: &str) -> Result<(), String> {
+        self.refuse_foreign(id)?;
         if self.shared.is_some() {
             self.shared_patch(id, &[("automation_id", Value::String(automation.into()))])
         } else {

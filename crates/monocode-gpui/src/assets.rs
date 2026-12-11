@@ -132,6 +132,7 @@ impl AssetSource for Assets {
    "minus-sign"=>include_bytes!("../assets/hugeicons/minus-sign.svg"),
    "undo"=>include_bytes!("../assets/hugeicons/undo.svg"),
    "cloud-upload"=>include_bytes!("../assets/hugeicons/cloud-upload.svg"),
+   "cloud"=>include_bytes!("../assets/hugeicons/cloud.svg"),
    "git-merge"=>include_bytes!("../assets/hugeicons/git-merge.svg"),
    "git-commit"=>include_bytes!("../assets/hugeicons/git-commit.svg"),
    "git-pull-request-draft"=>include_bytes!("../assets/hugeicons/git-pull-request-draft.svg"),
